@@ -1,0 +1,7 @@
+build/
+settings.txt
+bookmarks.txt
+*.wav
+*.raw
+*.cadu
+*.png
