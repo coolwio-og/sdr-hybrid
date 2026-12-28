@@ -32,6 +32,9 @@ public:
     std::string tracked_name;
     uint64_t tracked_base_freq = 0;
     bool auto_doppler = false;
+    bool auto_capture = false;
+    bool capture_active = false;
+    int captured_norad = 0;
 
     struct SkyPt { float az_deg; float el_deg; };
     std::vector<SkyPt> tracked_arc;

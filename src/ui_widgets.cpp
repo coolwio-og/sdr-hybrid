@@ -279,6 +279,40 @@ void RenderSidebar(AppState& state) {
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::Checkbox("Auto-Doppler", &state.tracker.auto_doppler);
+        ImGui::Checkbox("Auto-Capture Pass (AOS -> LOS)", &state.tracker.auto_capture);
+
+        // Auto-Capture Scheduler State Machine
+        if (state.tracker.auto_capture && state.tracker.tracked_norad != 0) {
+            time_t now_s = std::time(nullptr);
+            if (!state.tracker.capture_active && now_s >= state.tracker.tracked_aos && now_s < state.tracker.tracked_los && state.tracker.captured_norad != state.tracker.tracked_norad) {
+                state.sdr_active.store(true);
+                state.tracker.auto_doppler = true;
+                state.center_freq.store(state.tracker.tracked_base_freq);
+                state.vfo_freq.store(state.tracker.tracked_base_freq);
+                if (state.tracker.tracked_name.find("METEOR") != std::string::npos) {
+                    state.satdump_bridge.select_pipeline(state.satdump_bridge.find_pipeline_index("meteor_m2-x_lrpt"));
+                    state.vfo_bw = 130000.0f;
+                } else if (state.tracker.tracked_name.find("NOAA") != std::string::npos) {
+                    state.satdump_bridge.select_pipeline(state.satdump_bridge.find_pipeline_index("noaa_apt"));
+                    state.vfo_bw = 40000.0f;
+                }
+                state.satdump_bridge.start_live(state.sample_rate.load(), state.settings.output_dir);
+                state.tracker.capture_active = true;
+                state.tracker.captured_norad = state.tracker.tracked_norad;
+            } else if (state.tracker.capture_active && now_s >= state.tracker.tracked_los) {
+                state.satdump_bridge.stop_live();
+                state.tracker.capture_active = false;
+                state.tracker.compute_passes(state.settings.observer_lat, state.settings.observer_lon, state.settings.observer_alt, state.settings.min_pass_el);
+            }
+            if (state.tracker.capture_active) {
+                ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "[AUTO-CAPTURE ACTIVE]");
+            } else {
+                ImGui::TextColored(ImVec4(0.35f, 0.9f, 1.0f, 1.0f), "[ARMED FOR NEXT AOS]");
+            }
+        } else if (state.tracker.capture_active) {
+            state.satdump_bridge.stop_live();
+            state.tracker.capture_active = false;
+        }
         if (state.tracker.tracked_norad != 0) {
             ImGui::TextColored(ImVec4(0.2f, 0.95f, 0.35f, 1.0f), "%s", state.tracker.tracked_name.c_str());
             ImGui::Text("Az: %.1f  El: %.1f  Dop: %+.0f Hz", state.tracker.live_az_deg, state.tracker.live_el_deg, state.tracker.live_doppler_hz);
