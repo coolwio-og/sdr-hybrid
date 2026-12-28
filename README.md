@@ -14,7 +14,7 @@ sudo apt update && sudo apt install -y build-essential cmake git pkg-config \
 ## Build & Run
 ```bash
 mkdir -p build && cd build
-cmake -DSATDUMP_DIR=~/Downloads/SatDump ..
+cmake ..
 make -j\$(nproc)
 ./sdr_hybrid
 ```

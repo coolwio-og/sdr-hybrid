@@ -4,7 +4,22 @@ project(sdr_hybrid CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SATDUMP_DIR "$ENV{HOME}/Downloads/SatDump" CACHE PATH "Path to SatDump source directory")
+set(SATDUMP_DIR "$ENV{HOME}/Downloads/SatDump" CACHE PATH "Path to SatDump source/build if not installed system-wide")
+
+find_path(SATDUMP_INCLUDE_DIR
+    NAMES init.h
+    HINTS /usr/include/satdump /usr/local/include/satdump "${SATDUMP_INCLUDE_DIR}"
+)
+
+find_library(SATDUMP_CORE_LIB
+    NAMES satdump_core
+    HINTS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib "${SATDUMP_DIR}/build"
+)
+
+if(NOT SATDUMP_INCLUDE_DIR OR NOT SATDUMP_CORE_LIB)
+    message(FATAL_ERROR "SatDump not found. Install SatDump or pass -DSATDUMP_DIR=/path/to/SatDump")
+endif()
+
 set(SATDUMP_BUILD_DIR "${SATDUMP_DIR}/build" CACHE PATH "Path to SatDump build directory")
 
 find_package(PkgConfig REQUIRED)
@@ -34,9 +49,9 @@ target_include_directories(sdr_hybrid PRIVATE
     src
     thirdparty
     thirdparty/imgui
-    ${SATDUMP_DIR}/src-core
+    ${SATDUMP_INCLUDE_DIR}
     ${SATDUMP_BUILD_DIR}/src-core
-    ${SATDUMP_DIR}/src-core/libs
+    ${SATDUMP_INCLUDE_DIR}/libs
     ${RTLSDR_INCLUDE_DIRS}
     ${FFTW3_INCLUDE_DIRS}
     ${GLFW_INCLUDE_DIRS}
