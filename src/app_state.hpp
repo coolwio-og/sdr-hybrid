@@ -20,7 +20,7 @@ struct AppState {
     std::atomic<bool> sdr_active{true};
     std::atomic<int> source_type{0}; // 0 = RTL-SDR, 1 = IQ File
     std::mutex file_mutex;
-    std::string iq_file_path = "/home/coolwio/Downloads/test.wav";
+    std::string iq_file_path = get_home_dir() + "/Downloads/test.wav";
     std::atomic<bool> reload_file{false};
 
     // Hardware & Tuning

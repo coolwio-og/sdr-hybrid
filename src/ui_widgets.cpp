@@ -140,7 +140,7 @@ void RenderSidebar(AppState& state) {
         if (ImGui::Combo("##InputSrc", &src_idx, src_names, 2)) state.source_type.store(src_idx);
 
         if (src_idx == 1) {
-            static char file_buf[256] = "/home/coolwio/Downloads/baseband.wav";
+            static char file_buf[256] = ""; if (file_buf[0] == '\0') snprintf(file_buf, sizeof(file_buf), "%s/baseband.wav", state.settings.output_dir);
             ImGui::Text("IQ File Path"); ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##IQPath", file_buf, sizeof(file_buf));
             if (ImGui::Button("Load IQ File", ImVec2(-1, 24))) {
@@ -435,7 +435,7 @@ void RenderSidebar(AppState& state) {
         ImGui::PushStyleColor(ImGuiCol_Button, running ? IM_COL32(200, 45, 45, 255) : IM_COL32(45, 130, 210, 255));
         if (ImGui::Button(running ? "Stop" : "Start", ImVec2(-1, 28))) {
             if (running) state.satdump_bridge.stop_live();
-            else state.satdump_bridge.start_live(state.sample_rate.load());
+            else state.satdump_bridge.start_live(state.sample_rate.load(), state.settings.output_dir);
         }
         ImGui::PopStyleColor();
         ImGui::TextWrapped("%s", state.satdump_bridge.status_msg.c_str());

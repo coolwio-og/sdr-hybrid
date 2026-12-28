@@ -6,6 +6,7 @@
 #include <mutex>
 #include <ctime>
 #include <cstdio>
+#include <cstdlib>
 #include <cctype>
 #include <algorithm>
 #include <filesystem>
@@ -90,7 +91,7 @@ public:
         }
     }
 
-    void start_live(uint32_t sample_rate) {
+    void start_live(uint32_t sample_rate, const std::string& base_out_dir = "") {
         if (!initialized || live_running.load() || selected_idx < 0) return;
         stop_live();
 
@@ -98,7 +99,8 @@ public:
         char ts[32]; std::strftime(ts, sizeof(ts), "%Y%m%d_%H%M%S", std::localtime(&t));
         const auto& pipe = all_pipelines[selected_idx];
 
-        std::string out_dir = "/home/coolwio/Downloads/SatDump_" + pipe.id + "_" + ts;
+        std::string root = base_out_dir.empty() ? (std::string(std::getenv("HOME") ? std::getenv("HOME") : "/tmp") + "/Downloads") : base_out_dir;
+        std::string out_dir = root + "/SatDump_" + pipe.id + "_" + ts;
         std::filesystem::create_directories(out_dir);
         last_output_dir = out_dir;
 

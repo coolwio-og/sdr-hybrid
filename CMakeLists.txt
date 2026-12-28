@@ -4,7 +4,7 @@ project(sdr_hybrid CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(SATDUMP_DIR "/home/coolwio/Downloads/SatDump" CACHE PATH "Path to SatDump source directory")
+set(SATDUMP_DIR "$ENV{HOME}/Downloads/SatDump" CACHE PATH "Path to SatDump source directory")
 set(SATDUMP_BUILD_DIR "${SATDUMP_DIR}/build" CACHE PATH "Path to SatDump build directory")
 
 find_package(PkgConfig REQUIRED)

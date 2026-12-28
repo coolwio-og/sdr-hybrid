@@ -4,6 +4,7 @@
 #include <fstream>
 #include <sstream>
 #include <cstdint>
+#include <cstdlib>
 
 struct Bookmark {
     std::string name;
@@ -15,7 +16,7 @@ struct Bookmark {
 class BookmarkManager {
 public:
     std::vector<Bookmark> items;
-    std::string filepath = "/home/coolwio/sdr-hybrid/bookmarks.txt";
+    std::string filepath = std::string(std::getenv("HOME") ? std::getenv("HOME") : "/tmp") + "/sdr-hybrid/bookmarks.txt";
 
     BookmarkManager() {
         if (!load()) {

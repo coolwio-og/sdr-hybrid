@@ -3,19 +3,22 @@
 #include <fstream>
 #include <sstream>
 #include <cstdio>
+#include <cstdlib>
+
+inline std::string get_home_dir() { const char* h = std::getenv("HOME"); return h ? h : "/tmp"; }
 
 struct AppSettings {
     double observer_lat = -41.2500;   // Ngaio, Wellington, NZ
     double observer_lon = 174.7700;
     double observer_alt = 120.0;      // meters ASL
     float min_pass_el   = 15.0f;      // degrees
-    char output_dir[256] = "/home/coolwio/Downloads";
+    char output_dir[256] = "";
     float default_gain  = 28.0f;
     bool auto_update_tles = false;
 
-    std::string filepath = "/home/coolwio/sdr-hybrid/settings.txt";
+    std::string filepath = get_home_dir() + "/sdr-hybrid/settings.txt";
 
-    AppSettings() { load(); }
+    AppSettings() { snprintf(output_dir, sizeof(output_dir), "%s/Downloads", get_home_dir().c_str()); load(); }
 
     void save() const {
         std::ofstream out(filepath);
