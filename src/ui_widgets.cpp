@@ -85,12 +85,12 @@ void RenderTopBar(AppState& state) {
     ImGui::SameLine(755);
     ImGui::BeginGroup();
     ImGui::TextColored(ImVec4(0.65f, 0.72f, 0.82f, 1.0f), "VFO Bandwidth");
-    ImGui::SetNextItemWidth(145);
+    ImGui::SetNextItemWidth(175);
     ImGui::SliderFloat("##VFOBW", &state.vfo_bw, 2500.0f, 250000.0f, "%.0f Hz");
     state.demod.vfo_bw.store(state.vfo_bw);
     ImGui::EndGroup();
 
-    ImGui::SameLine(915);
+    ImGui::SameLine(945);
     ImGui::BeginGroup();
     ImGui::TextColored(ImVec4(0.65f, 0.72f, 0.82f, 1.0f), "Snap Interval");
     static int snap_idx = 0;
@@ -603,7 +603,8 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
             if (step_hz >= 100000.0) snprintf(f_str, sizeof(f_str), "%.2f MHz", f / 1e6);
             else snprintf(f_str, sizeof(f_str), "%.3f MHz", f / 1e6);
             float tw = ImGui::CalcTextSize(f_str).x;
-            draw->AddText(ImVec2(x - tw * 0.5f, ax0.y + 6.0f), IM_COL32(215, 225, 240, 255), f_str);
+            if (x - tw * 0.5f >= ax0.x + 2.0f && x + tw * 0.5f <= ax0.x + avail.x - 2.0f)
+                draw->AddText(ImVec2(x - tw * 0.5f, ax0.y + 6.0f), IM_COL32(215, 225, 240, 255), f_str);
         }
     }
     draw->PopClipRect();

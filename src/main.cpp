@@ -1,3 +1,4 @@
+#include <filesystem>
 #include <thread>
 #include <algorithm>
 #include "gl3w/gl3w.h"
@@ -18,7 +19,52 @@ int main() {
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
-    ImGui::StyleColorsDark();
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        ImFontConfig cfg;
+        cfg.OversampleH = 3;
+        cfg.OversampleV = 2;
+        cfg.PixelSnapH = true;
+        const char* font_paths[] = {
+            "res/fonts/ui.ttf",
+            "build/res/fonts/ui.ttf",
+            "/usr/share/sdr-hybrid/res/fonts/ui.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
+        };
+        ImFont* ui_font = nullptr;
+        for (const char* p : font_paths) {
+            if (std::filesystem::exists(p)) {
+                ui_font = io.Fonts->AddFontFromFileTTF(p, 15.5f, &cfg);
+                if (ui_font) break;
+            }
+        }
+        if (!ui_font) io.Fonts->AddFontDefault();
+
+        ImGui::StyleColorsDark();
+        ImGuiStyle& style = ImGui::GetStyle();
+        style.WindowPadding = ImVec2(8.0f, 8.0f);
+        style.FramePadding = ImVec2(8.0f, 4.0f);
+        style.ItemSpacing = ImVec2(8.0f, 5.0f);
+        style.WindowRounding = 0.0f;
+        style.ChildRounding = 3.0f;
+        style.FrameRounding = 3.0f;
+        style.PopupRounding = 4.0f;
+        style.ScrollbarRounding = 4.0f;
+        style.GrabRounding = 3.0f;
+        style.ScrollbarSize = 11.0f;
+        style.Colors[ImGuiCol_WindowBg] = ImVec4(0.08f, 0.09f, 0.11f, 1.00f);
+        style.Colors[ImGuiCol_ChildBg] = ImVec4(0.10f, 0.12f, 0.15f, 1.00f);
+        style.Colors[ImGuiCol_Border] = ImVec4(0.18f, 0.22f, 0.28f, 1.00f);
+        style.Colors[ImGuiCol_FrameBg] = ImVec4(0.14f, 0.17f, 0.22f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgHovered] = ImVec4(0.19f, 0.24f, 0.31f, 1.00f);
+        style.Colors[ImGuiCol_FrameBgActive] = ImVec4(0.22f, 0.29f, 0.38f, 1.00f);
+        style.Colors[ImGuiCol_Header] = ImVec4(0.15f, 0.24f, 0.36f, 0.85f);
+        style.Colors[ImGuiCol_HeaderHovered] = ImVec4(0.20f, 0.33f, 0.50f, 0.95f);
+        style.Colors[ImGuiCol_HeaderActive] = ImVec4(0.24f, 0.40f, 0.60f, 1.00f);
+        style.Colors[ImGuiCol_Button] = ImVec4(0.16f, 0.22f, 0.30f, 1.00f);
+        style.Colors[ImGuiCol_ButtonHovered] = ImVec4(0.22f, 0.31f, 0.43f, 1.00f);
+        style.Colors[ImGuiCol_ButtonActive] = ImVec4(0.26f, 0.38f, 0.54f, 1.00f);
+    }
     ImGui_ImplGlfw_InitForOpenGL(window, true);
     ImGui_ImplOpenGL3_Init("#version 130");
 
