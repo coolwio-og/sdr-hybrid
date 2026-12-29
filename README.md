@@ -21,7 +21,7 @@ A C++17 / OpenGL software-defined radio receiver and live weather satellite deco
 
 ## Prebuilt Releases (`v1.1.0`)
 
-Prebuilt packages and checksums (`SHA256SUMS.txt`) are available on the [GitHub Releases](https://github.com) page:
+Prebuilt packages and checksums (`SHA256SUMS.txt`) are available on the [GitHub Releases](https://github.com/coolwio-og/sdr-hybrid/releases/) page:
 
 * **Debian / Ubuntu (`.deb`):** Installs into `/usr/lib/sdr-hybrid` and `/usr/share/sdr-hybrid`:
   ```bash
