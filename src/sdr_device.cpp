@@ -7,6 +7,86 @@
 #include <chrono>
 #include <thread>
 #include <algorithm>
+#include <cstring>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+using sock_t = SOCKET;
+#define INVALID_SOCK INVALID_SOCKET
+#define CLOSESOCK closesocket
+#else
+#include <sys/socket.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <unistd.h>
+using sock_t = int;
+#define INVALID_SOCK -1
+#define CLOSESOCK close
+#endif
+
+static sock_t rtltcp_connect(const std::string& host, int port) {
+#ifdef _WIN32
+    WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
+    addrinfo hints{}, *res = nullptr;
+    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) return INVALID_SOCK;
+    sock_t fd = INVALID_SOCK;
+    for (auto* p = res; p; p = p->ai_next) {
+        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        if (fd == INVALID_SOCK) continue;
+        if (connect(fd, p->ai_addr, static_cast<int>(p->ai_addrlen)) == 0) break;
+        CLOSESOCK(fd); fd = INVALID_SOCK;
+    }
+    freeaddrinfo(res);
+    if (fd == INVALID_SOCK) return INVALID_SOCK;
+    char hdr[12];
+    int got = 0;
+    while (got < 12) {
+        int r = recv(fd, hdr + got, 12 - got, 0);
+        if (r <= 0) { CLOSESOCK(fd); return INVALID_SOCK; }
+        got += r;
+    }
+    return fd;
+}
+
+static bool rtltcp_cmd(sock_t fd, uint8_t cmd, uint32_t param) {
+    if (fd == INVALID_SOCK) return false;
+    uint8_t pkt[5] = { cmd, static_cast<uint8_t>((param >> 24) & 0xFF), static_cast<uint8_t>((param >> 16) & 0xFF),
+                       static_cast<uint8_t>((param >> 8) & 0xFF), static_cast<uint8_t>(param & 0xFF) };
+    return send(fd, reinterpret_cast<const char*>(pkt), 5, 0) == 5;
+}
+#ifdef HAS_HACKRF
+#include <libhackrf/hackrf.h>
+struct HackRFRing {
+    std::vector<int8_t> buf;
+    std::atomic<size_t> w{0}, r{0};
+    HackRFRing() : buf(1 << 21, 0) {}
+    void clear() { w.store(0); r.store(0); }
+    void push(const int8_t* data, size_t n) {
+        size_t mask = buf.size() - 1, wi = w.load(std::memory_order_relaxed);
+        for (size_t i = 0; i < n; ++i) buf[(wi + i) & mask] = data[i];
+        w.store(wi + n, std::memory_order_release);
+    }
+    size_t pop(int8_t* dst, size_t n) {
+        size_t wi = w.load(std::memory_order_acquire), ri = r.load(std::memory_order_relaxed);
+        if (wi - ri < n) return 0;
+        size_t mask = buf.size() - 1;
+        for (size_t i = 0; i < n; ++i) dst[i] = buf[(ri + i) & mask];
+        r.store(ri + n, std::memory_order_release);
+        return n;
+    }
+};
+static int hackrf_rx_cb(hackrf_transfer* t) {
+    auto* ring = static_cast<HackRFRing*>(t->rx_ctx);
+    if (ring && t->valid_length > 0) ring->push(reinterpret_cast<const int8_t*>(t->buffer), t->valid_length);
+    return 0;
+}
+#endif
+#ifdef HAS_SOAPYSDR
+#include <SoapySDR/Device.hpp>
+#include <SoapySDR/Formats.hpp>
+#endif
 
 static int g_wav_fmt = 1; // 1=PCM, 3=Float
 static int g_wav_bits = 16;
@@ -56,6 +136,14 @@ static bool open_iq_file(const std::string& path, std::ifstream& f, bool& is_wav
 
 void sdr_worker(AppState& state) {
     rtlsdr_dev_t* dev = nullptr;
+    sock_t tcp_fd = INVALID_SOCK;
+    std::string active_tcp_ep;
+#ifdef HAS_HACKRF
+    hackrf_device* hrf_dev = nullptr; HackRFRing hrf_ring; std::vector<int8_t> hrf_raw; bool hrf_inited = false;
+#endif
+#ifdef HAS_SOAPYSDR
+    SoapySDR::Device* soapy_dev = nullptr; SoapySDR::Stream* soapy_stream = nullptr; std::string active_soapy_args;
+#endif
     std::ifstream iq_file;
     bool file_is_wav = false;
     std::string opened_path;
@@ -79,12 +167,58 @@ void sdr_worker(AppState& state) {
         int req_src = state.source_type.load();
         if (req_src != active_src) {
             if (dev) { rtlsdr_set_bias_tee(dev, 0); rtlsdr_close(dev); dev = nullptr; }
-            if (iq_file.is_open()) iq_file.close();
+#ifdef HAS_HACKRF
+            if (hrf_dev) { hackrf_stop_rx(hrf_dev); hackrf_set_antenna_enable(hrf_dev, 0); hackrf_close(hrf_dev); hrf_dev = nullptr; }
+#endif
+#ifdef HAS_SOAPYSDR
+            if (soapy_dev) {
+                if (soapy_stream) { soapy_dev->deactivateStream(soapy_stream); soapy_dev->closeStream(soapy_stream); soapy_stream = nullptr; }
+                SoapySDR::Device::unmake(soapy_dev); soapy_dev = nullptr;
+            }
+#endif
+            if (tcp_fd != INVALID_SOCK) { CLOSESOCK(tcp_fd); tcp_fd = INVALID_SOCK; }
+        if (iq_file.is_open()) iq_file.close();
             active_src = req_src;
             applied_rate = 0; applied_freq = 0; applied_gain = -9999; applied_ppm = -9999;
-            if (active_src == 0) {
-                if (rtlsdr_open(&dev, 0) < 0) { std::this_thread::sleep_for(std::chrono::milliseconds(200)); continue; }
+            applied_auto = !state.auto_gain.load(); applied_bias = !state.bias_tee.load();
+            if (active_src == 0 || active_src == 1) {
+                if (rtlsdr_open(&dev, 0) < 0) { active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(250)); continue; }
                 rtlsdr_reset_buffer(dev);
+            } else if (active_src == 2) {
+#ifdef HAS_HACKRF
+                if (!hrf_inited) { hackrf_init(); hrf_inited = true; }
+                if (hackrf_open(&hrf_dev) != HACKRF_SUCCESS || !hrf_dev) { hrf_dev = nullptr; active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(250)); continue; }
+                hrf_ring.clear(); hackrf_start_rx(hrf_dev, hackrf_rx_cb, &hrf_ring);
+#else
+                std::this_thread::sleep_for(std::chrono::milliseconds(200)); continue;
+#endif
+            } else if (active_src == 3) {
+#ifdef HAS_SOAPYSDR
+                try {
+                    std::string args; { std::lock_guard<std::mutex> lock(state.file_mutex); args = state.soapy_args; }
+                    if (args.empty()) {
+                        auto devs = SoapySDR::Device::enumerate();
+                        for (const auto& kw : devs) {
+                            auto it = kw.find("driver");
+                            if (it != kw.end() && it->second != "audio") { soapy_dev = SoapySDR::Device::make(kw); break; }
+                        }
+                    } else {
+                        soapy_dev = SoapySDR::Device::make(args);
+                    }
+                    active_soapy_args = args;
+                    if (!soapy_dev) { active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(250)); continue; }
+                    soapy_stream = soapy_dev->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32);
+                    soapy_dev->activateStream(soapy_stream);
+                } catch (...) { soapy_dev = nullptr; soapy_stream = nullptr; active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(250)); continue; }
+#else
+                std::this_thread::sleep_for(std::chrono::milliseconds(200)); continue;
+#endif
+            } else if (active_src == 4) {
+                std::string h; int p;
+                { std::lock_guard<std::mutex> lock(state.file_mutex); h = state.tcp_host; p = state.tcp_port; }
+                tcp_fd = rtltcp_connect(h, p);
+                active_tcp_ep = h + ":" + std::to_string(p);
+                if (tcp_fd == INVALID_SOCK) { active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(300)); continue; }
             } else {
                 state.reload_file.store(true);
             }
@@ -110,7 +244,7 @@ void sdr_worker(AppState& state) {
         int ns = cur_fft;
         iq_f.resize(ns * 2);
 
-        if (active_src == 0) {
+        if (active_src == 0 || active_src == 1) {
             if (!dev) { std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
             if (req_rate != applied_rate) { rtlsdr_set_sample_rate(dev, req_rate); rtlsdr_reset_buffer(dev); applied_rate = req_rate; }
             int req_ppm = state.ppm.load();
@@ -129,6 +263,77 @@ void sdr_worker(AppState& state) {
             if (rtlsdr_read_sync(dev, raw_buf.data(), raw_buf.size(), &n_read) < 0) { active_src = -1; continue; }
             if (!state.sdr_active.load()) continue;
             ns = n_read / 2;
+            for (int i = 0; i < ns * 2; ++i) iq_f[i] = (raw_buf[i] - 127.5f) / 127.5f;
+        } else if (active_src == 2) {
+#ifdef HAS_HACKRF
+            if (!hrf_dev) { active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+            if (req_rate != applied_rate) { hackrf_set_sample_rate(hrf_dev, req_rate); hackrf_set_baseband_filter_bandwidth(hrf_dev, hackrf_compute_baseband_filter_bw(req_rate)); applied_rate = req_rate; }
+            uint64_t req_freq = static_cast<uint64_t>(std::max<int64_t>(1000000LL, static_cast<int64_t>(disp_freq) + state.freq_offset.load()));
+            if (req_freq != applied_freq) { hackrf_set_freq(hrf_dev, req_freq); applied_freq = req_freq; }
+            int cur_gain = state.gain_tenths.load();
+            if (cur_gain != applied_gain) {
+                float td = std::clamp(cur_gain / 10.0f, 0.0f, 62.0f);
+                uint32_t lna = static_cast<uint32_t>(std::min(40.0f, std::floor(td / 8.0f) * 8.0f));
+                uint32_t vga = static_cast<uint32_t>(std::min(62.0f, std::floor((td - lna) / 2.0f) * 2.0f));
+                hackrf_set_lna_gain(hrf_dev, lna); hackrf_set_vga_gain(hrf_dev, vga); hackrf_set_amp_enable(hrf_dev, td > 48.0f ? 1 : 0);
+                applied_gain = cur_gain;
+            }
+            bool cur_bias = state.bias_tee.load();
+            if (cur_bias != applied_bias) { hackrf_set_antenna_enable(hrf_dev, cur_bias ? 1 : 0); applied_bias = cur_bias; }
+            hrf_raw.resize(ns * 2);
+            if (hrf_ring.pop(hrf_raw.data(), ns * 2) == 0) { std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue; }
+            if (!state.sdr_active.load()) continue;
+            for (int i = 0; i < ns * 2; ++i) iq_f[i] = hrf_raw[i] / 128.0f;
+#else
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue;
+#endif
+        } else if (active_src == 3) {
+#ifdef HAS_SOAPYSDR
+            if (!soapy_dev || !soapy_stream) { active_src = -1; std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue; }
+            std::string req_args; { std::lock_guard<std::mutex> lock(state.file_mutex); req_args = state.soapy_args; }
+            if (req_args != active_soapy_args) { active_src = -1; continue; }
+            if (req_rate != applied_rate) { soapy_dev->setSampleRate(SOAPY_SDR_RX, 0, req_rate); applied_rate = req_rate; }
+            uint64_t req_freq = static_cast<uint64_t>(std::max<int64_t>(100000LL, static_cast<int64_t>(disp_freq) + state.freq_offset.load()));
+            if (req_freq != applied_freq) { soapy_dev->setFrequency(SOAPY_SDR_RX, 0, req_freq); applied_freq = req_freq; }
+            bool cur_auto = state.auto_gain.load(); int cur_gain = state.gain_tenths.load();
+            if (cur_auto != applied_auto) { soapy_dev->setGainMode(SOAPY_SDR_RX, 0, cur_auto); applied_auto = cur_auto; applied_gain = -9999; }
+            if (!cur_auto && cur_gain != applied_gain) { soapy_dev->setGain(SOAPY_SDR_RX, 0, cur_gain / 10.0); applied_gain = cur_gain; }
+            bool cur_bias = state.bias_tee.load();
+            if (cur_bias != applied_bias) { try { soapy_dev->writeSetting("biastee", cur_bias ? "true" : "false"); } catch (...) {} applied_bias = cur_bias; }
+            void* buffs[] = { iq_f.data() }; int flags = 0; long long timeNs = 0;
+            int ret = soapy_dev->readStream(soapy_stream, buffs, ns, flags, timeNs, 100000);
+            if (ret <= 0 || !state.sdr_active.load()) continue;
+            ns = ret;
+#else
+            std::this_thread::sleep_for(std::chrono::milliseconds(50)); continue;
+#endif
+        } else if (active_src == 4) {
+            if (tcp_fd == INVALID_SOCK) { active_src = -1; continue; }
+            std::string ep;
+            { std::lock_guard<std::mutex> lock(state.file_mutex); ep = state.tcp_host + ":" + std::to_string(state.tcp_port); }
+            if (ep != active_tcp_ep) { active_src = -1; continue; }
+
+            if (req_rate != applied_rate) { rtltcp_cmd(tcp_fd, 0x02, req_rate); applied_rate = req_rate; }
+            int req_ppm = state.ppm.load();
+            if (req_ppm != applied_ppm) { rtltcp_cmd(tcp_fd, 0x05, static_cast<uint32_t>(req_ppm)); applied_ppm = req_ppm; }
+            uint64_t req_freq = static_cast<uint64_t>(std::max<int64_t>(100000LL, static_cast<int64_t>(disp_freq) + state.freq_offset.load()));
+            if (req_freq != applied_freq) { rtltcp_cmd(tcp_fd, 0x01, static_cast<uint32_t>(req_freq)); applied_freq = req_freq; }
+            bool cur_auto = state.auto_gain.load(); int cur_gain = state.gain_tenths.load();
+            if (cur_auto != applied_auto) { rtltcp_cmd(tcp_fd, 0x03, cur_auto ? 0 : 1); applied_auto = cur_auto; applied_gain = -9999; }
+            if (!cur_auto && cur_gain != applied_gain) { rtltcp_cmd(tcp_fd, 0x04, static_cast<uint32_t>(cur_gain)); applied_gain = cur_gain; }
+            bool cur_bias = state.bias_tee.load();
+            if (cur_bias != applied_bias) { rtltcp_cmd(tcp_fd, 0x0E, cur_bias ? 1 : 0); applied_bias = cur_bias; }
+
+            size_t need = static_cast<size_t>(ns * 2), got = 0;
+            raw_buf.resize(need);
+            bool ok = true;
+            while (got < need) {
+                int r = recv(tcp_fd, reinterpret_cast<char*>(raw_buf.data() + got), static_cast<int>(need - got), 0);
+                if (r <= 0) { ok = false; break; }
+                got += static_cast<size_t>(r);
+            }
+            if (!ok) { active_src = -1; continue; }
+            if (!state.sdr_active.load()) continue;
             for (int i = 0; i < ns * 2; ++i) iq_f[i] = (raw_buf[i] - 127.5f) / 127.5f;
         } else {
             if (state.reload_file.exchange(false)) {
@@ -210,4 +415,14 @@ void sdr_worker(AppState& state) {
 
     if (plan) { fftwf_destroy_plan(plan); fftwf_free(in); fftwf_free(out); }
     if (dev) { rtlsdr_set_bias_tee(dev, 0); rtlsdr_close(dev); }
+#ifdef HAS_HACKRF
+    if (hrf_dev) { hackrf_stop_rx(hrf_dev); hackrf_set_antenna_enable(hrf_dev, 0); hackrf_close(hrf_dev); }
+    if (hrf_inited) hackrf_exit();
+#endif
+#ifdef HAS_SOAPYSDR
+    if (soapy_dev) {
+        if (soapy_stream) { soapy_dev->deactivateStream(soapy_stream); soapy_dev->closeStream(soapy_stream); }
+        SoapySDR::Device::unmake(soapy_dev);
+    }
+#endif
 }

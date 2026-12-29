@@ -7,7 +7,7 @@ docker run --rm -v "$(pwd):/src" sdr-hybrid-winbuilder bash -c "
   wine reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' /v TMP /t REG_SZ /d 'Z:\\tmp' /f >/dev/null
   wine reg add 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' /v TEMP /t REG_SZ /d 'Z:\\tmp' /f >/dev/null
   wineboot -u >/dev/null 2>&1 && wineserver -w
-  mkdir -p /src/build_win && cd /src/build_win
+  mkdir -p /tmp/build_win && cd /tmp/build_win
   cl.exe /nologo /O2 /EHsc /std:c++17 /MD /FI/tmp/msvc_compat.h \
     /DSOURCE_PATH_SIZE=0 /D_USE_MATH_DEFINES /DWIN32 /D_WINDOWS /DNOMINMAX /DIMGUI_IMPL_OPENGL_LOADER_GL3W \
     /I/src/src /I/src/thirdparty /I/src/thirdparty/imgui \
@@ -23,6 +23,6 @@ docker run --rm -v "$(pwd):/src" sdr-hybrid-winbuilder bash -c "
   cp sdr_hybrid.exe /opt/satdump_win/*.dll /opt/satdump_win/satdump_cfg.json dist/
   cp -r /opt/satdump_win/resources /opt/satdump_win/plugins dist/
   cd dist && zip -r /src/SDR-Hybrid-${VER}-win64.zip .
-  chown -R $(id -u):$(id -g) /src/build_win /src/SDR-Hybrid-${VER}-win64.zip
+  chown $(id -u):$(id -g) /src/SDR-Hybrid-${VER}-win64.zip
 "
 echo "Built SDR-Hybrid-${VER}-win64.zip"

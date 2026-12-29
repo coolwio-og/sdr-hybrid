@@ -135,11 +135,36 @@ void RenderSidebar(AppState& state) {
     ImGui::BeginChild("Sidebar", ImVec2(285, 0), true);
     if (ImGui::CollapsingHeader("Source & Gain")) {
         static int src_idx = 0;
-        const char* src_names[] = {"RTL-SDR Blog V4", "IQ File (.wav / .raw)"};
+        const char* src_names[] = {"RTL-SDR Blog V4", "RTL-SDR (V3 / Generic)", "HackRF One", "SoapySDR (Airspy / Lime / Pluto)", "RTL-TCP (Network)", "IQ File (.wav / .raw)"};
         ImGui::Text("Input Source"); ImGui::SetNextItemWidth(-1);
-        if (ImGui::Combo("##InputSrc", &src_idx, src_names, 2)) state.source_type.store(src_idx);
+        if (ImGui::Combo("##InputSrc", &src_idx, src_names, 6)) state.source_type.store(src_idx);
 
-        if (src_idx == 1) {
+        if (src_idx == 5) {
+            static char tcp_h[128] = "127.0.0.1";
+            static int tcp_p = 1234;
+            ImGui::Text("Host / IP"); ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputText("##TCPHost", tcp_h, sizeof(tcp_h), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                std::lock_guard<std::mutex> lock(state.file_mutex);
+                state.tcp_host = tcp_h;
+            }
+            ImGui::Text("Port"); ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputInt("##TCPPort", &tcp_p, 1, 10)) {
+                tcp_p = std::clamp(tcp_p, 1, 65535);
+                std::lock_guard<std::mutex> lock(state.file_mutex);
+                state.tcp_port = tcp_p;
+            }
+        }
+
+        if (src_idx == 3) {
+            static char soapy_buf[128] = "";
+            ImGui::Text("Soapy Args (blank = auto)"); ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputTextWithHint("##SoapyArgs", "e.g. driver=airspy", soapy_buf, sizeof(soapy_buf), ImGuiInputTextFlags_EnterReturnsTrue)) {
+                std::lock_guard<std::mutex> lock(state.file_mutex);
+                state.soapy_args = soapy_buf;
+            }
+        }
+
+        if (src_idx == 5) {
             static char file_buf[256] = ""; if (file_buf[0] == '\0') snprintf(file_buf, sizeof(file_buf), "%s/baseband.wav", state.settings.output_dir);
             ImGui::Text("IQ File Path"); ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##IQPath", file_buf, sizeof(file_buf));
@@ -161,10 +186,15 @@ void RenderSidebar(AppState& state) {
         static float gain_db = 28.0f;
         static bool agc = false, iqc = true, bt = false;
 
-        const uint32_t sr_vals[] = {250000, 1024000, 1400000, 1800000, 2048000, 2400000};
-        const char* sr_names[] = {"0.25 MSPS", "1.024 MSPS", "1.4 MSPS", "1.8 MSPS", "2.048 MSPS", "2.4 MSPS"};
+        const uint32_t rtl_sr_vals[] = {250000, 1024000, 1400000, 1800000, 2048000, 2400000};
+        const char* rtl_sr_names[] = {"0.25 MSPS", "1.024 MSPS", "1.4 MSPS", "1.8 MSPS", "2.048 MSPS", "2.4 MSPS"};
+        const uint32_t wide_sr_vals[] = {2048000, 3000000, 6000000, 8000000, 10000000, 20000000};
+        const char* wide_sr_names[] = {"2.048 MSPS", "3.0 MSPS", "6.0 MSPS", "8.0 MSPS", "10.0 MSPS", "20.0 MSPS"};
+        bool is_wide = (src_idx == 2 || src_idx == 3);
         ImGui::Text("Sample Rate"); ImGui::SetNextItemWidth(-1);
-        if (ImGui::Combo("##SR", &sr_idx, sr_names, 6)) state.sample_rate.store(sr_vals[sr_idx]);
+        if (ImGui::Combo("##SR", &sr_idx, is_wide ? wide_sr_names : rtl_sr_names, 6)) {
+            state.sample_rate.store(is_wide ? wide_sr_vals[sr_idx] : rtl_sr_vals[sr_idx]);
+        }
 
         ImGui::Text("Frequency Correction (PPM)"); ImGui::SetNextItemWidth(-1);
         if (ImGui::InputInt("##PPM", &ppm_val, 1, 5)) { ppm_val = std::clamp(ppm_val, -200, 200); state.ppm.store(ppm_val); }
@@ -185,7 +215,9 @@ void RenderSidebar(AppState& state) {
         if (ImGui::Checkbox("Bias-Tee (4.5V)", &bt)) state.bias_tee.store(bt);
         if (ImGui::Checkbox("Tuner AGC", &agc)) state.auto_gain.store(agc);
         ImGui::BeginDisabled(agc); ImGui::SetNextItemWidth(-1);
-        if (ImGui::SliderFloat("##Gain", &gain_db, 0.0f, 49.6f, "RF Gain: %.1f dB")) state.gain_tenths.store(static_cast<int>(gain_db * 10.0f));
+        float max_gain = (src_idx == 2) ? 62.0f : 49.6f;
+        if (gain_db > max_gain) gain_db = max_gain;
+        if (ImGui::SliderFloat("##Gain", &gain_db, 0.0f, max_gain, "RF Gain: %.1f dB")) state.gain_tenths.store(static_cast<int>(gain_db * 10.0f));
         ImGui::EndDisabled();
     }
     if (ImGui::CollapsingHeader("Radio")) {

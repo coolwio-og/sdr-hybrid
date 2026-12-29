@@ -20,6 +20,9 @@ struct AppState {
     std::atomic<bool> sdr_active{true};
     std::atomic<int> source_type{0}; // 0 = RTL-SDR, 1 = IQ File
     std::mutex file_mutex;
+    std::string soapy_args;
+    std::string tcp_host = "127.0.0.1";
+    int tcp_port = 1234;
     std::string iq_file_path = get_home_dir() + "/Downloads/test.wav";
     std::atomic<bool> reload_file{false};
 
