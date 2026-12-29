@@ -59,7 +59,8 @@ jobs:
         run: C:\vcpkg\vcpkg.exe install fftw3:x64-windows glfw3:x64-windows portaudio:x64-windows volk:x64-windows nlohmann-json:x64-windows nng:x64-windows sqlite3:x64-windows
       - name: Build Windows .exe & Package
         run: |
-          mkdir build_win && cd build_win
+          mkdir build_win
+          cd build_win
           cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DSATDUMP_DIR=C:/satdump_src -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib -DRTLSDR_INCLUDE_DIR=C:/rtlsdr_src/include -DRTLSDR_LIB=C:/satdump_win/rtlsdr.lib ..
           ninja
           mkdir dist
