@@ -14,7 +14,7 @@ A C++17 / OpenGL software-defined radio receiver and live weather satellite deco
   * **RTL-TCP** (Network streaming)
   * **IQ File Playback** (`.wav` / `.raw`)
 * **Direct SatDump `v2.0.0` Integration:** Live satellite demodulation/decoding and offline post-processing with zero IPC or virtual audio cable overhead.
-* **Built-In Receiver Tools:** Real-time FFT spectrum & waterfall display, WFM/NFM/AM/USB/LSB demodulation, **TLE Pass Predictor**, **Baseband Recorder**, and **Frequency Manager**.
+* **Built-In Receiver Tools:** Real-time FFT spectrum & waterfall display, WFM/NFM/AM/USB/LSB demodulation, **TLE Pass Predictor** (with Auto Doppler & AOS→LOS Auto-Capture), **Baseband Recorder**, and **Frequency Manager**.
 * **Self-Contained Packaging:** Bundles SatDump core, plugins, and resources into isolated directories so it coexists cleanly alongside an existing standalone `satdump` installation.
 
 ---
@@ -25,7 +25,7 @@ Prebuilt packages and checksums (`SHA256SUMS.txt`) are available on the [GitHub 
 
 * **Debian / Ubuntu (`.deb`):** Installs into `/usr/lib/sdr-hybrid` and `/usr/share/sdr-hybrid`:
   ```bash
-  sudo apt install ./sdr-hybrid-1.1.0-Linux.deb
+  sudo apt install ./sdr-hybrid-1.2.0-Linux.deb
   sdr_hybrid
   ```
 * **Linux Portable (`.AppImage`):**
@@ -35,10 +35,10 @@ Prebuilt packages and checksums (`SHA256SUMS.txt`) are available on the [GitHub 
   ```
 * **Linux Archive (`.tar.gz`):**
   ```bash
-  tar -xzf sdr-hybrid-1.1.0-Linux.tar.gz
-  ./sdr-hybrid-1.1.0-Linux/bin/sdr_hybrid
+  tar -xzf sdr-hybrid-1.2.0-Linux.tar.gz
+  ./sdr-hybrid-1.2.0-Linux/bin/sdr_hybrid
   ```
-* **Windows (`win64.zip`):** Extract `SDR-Hybrid-v1.1.0-win64.zip` and run `sdr_hybrid.exe`.
+* **Windows (`win64.zip`):** Extract `SDR-Hybrid-v1.2.0-win64.zip` and run `sdr_hybrid.exe`.
 
 ---
 
