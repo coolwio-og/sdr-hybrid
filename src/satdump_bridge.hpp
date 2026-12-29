@@ -12,6 +12,7 @@
 #include <filesystem>
 
 #include "init.h"
+#include "satdump_vars.h"
 #include "core/style.h"
 #include "logger.h"
 #include "pipeline/pipeline.h"
@@ -42,6 +43,10 @@ public:
         initLogger();
         logger->set_level(slog::LOG_INFO);
         satdump::tle_do_update_on_init = false;
+        if (std::filesystem::exists("/usr/share/sdr-hybrid/satdump_cfg.json"))
+            satdump::RESPATH = "/usr/share/sdr-hybrid/";
+        if (std::filesystem::exists("/usr/lib/sdr-hybrid/plugins"))
+            satdump::LIBPATH = "/usr/lib/sdr-hybrid/";
         satdump::initSatDump(true);
         ui_scale = 1.0f;
         demod_constellation_size = 160;
