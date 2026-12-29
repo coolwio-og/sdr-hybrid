@@ -60,10 +60,10 @@ jobs:
       - name: Build Windows .exe & Package
         run: |
           mkdir build_win && cd build_win
-          cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DSATDUMP_DIR=C:/satdump_src -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib -DRTLSDR_INCLUDE_DIR=C:/rtlsdr_src/include -DRTLSDR_LIB=C:/satdump_win/rtlsdr.lib ..
-          cmake --build . --config Release --parallel
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DSATDUMP_DIR=C:/satdump_src -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib -DRTLSDR_INCLUDE_DIR=C:/rtlsdr_src/include -DRTLSDR_LIB=C:/satdump_win/rtlsdr.lib ..
+          ninja
           mkdir dist
-          Copy-Item Release\sdr_hybrid.exe, C:\satdump_win\*.dll, C:\vcpkg\installed\x64-windows\bin\*.dll, C:\satdump_win\satdump_cfg.json dist\
+          Copy-Item sdr_hybrid.exe, C:\satdump_win\*.dll, C:\vcpkg\installed\x64-windows\bin\*.dll, C:\satdump_win\satdump_cfg.json dist\
           Copy-Item -Recurse C:\satdump_win\resources, C:\satdump_win\plugins dist\
           Compress-Archive -Path dist\* -DestinationPath ..\SDR-Hybrid-${{ github.ref_name }}-win64.zip
       - uses: softprops/action-gh-release@v2
