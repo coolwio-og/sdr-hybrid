@@ -11,6 +11,8 @@ permissions:
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,9 +24,8 @@ jobs:
             portaudio19-dev libvolk-dev libpng-dev libjpeg-dev \
             libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
             libnng-dev libomp-dev curl file fuse
-          SATDUMP_DEB_URL=$(curl -s https://api.github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*ubuntu-24.04_amd64.deb" | cut -d '"' -f 4 | head -n 1)
-          curl -L "$SATDUMP_DEB_URL" -o /tmp/satdump.deb
-          sudo apt-get install -y /tmp/satdump.deb
+          gh release download --repo SatDump/SatDump --pattern "*ubuntu-24.04_amd64.deb" --dir /tmp
+          sudo apt-get install -y /tmp/*ubuntu-24.04_amd64.deb
 
       - name: Build .deb & .tar.gz
         run: |
@@ -40,9 +41,9 @@ jobs:
           cp build/sdr-hybrid.desktop AppDir/usr/share/applications/
           cp build/sdr-hybrid.desktop AppDir/
           convert -size 256x256 xc:#0e121a -fill "#00ebff" -draw "circle 128,128 128,32" AppDir/sdr-hybrid.png 2>/dev/null || touch AppDir/sdr-hybrid.png
-          curl -L api.github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy.AppImage
-          chmod +x /tmp/linuxdeploy.AppImage
-          NO_STRIP=1 /tmp/linuxdeploy.AppImage --appdir AppDir --output appimage
+          gh release download --repo linuxdeploy/linuxdeploy --pattern "linuxdeploy-x86_64.AppImage" --dir /tmp
+          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          NO_STRIP=1 /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
 
       - name: Upload Linux Artifacts
         uses: softprops/action-gh-release@v2
@@ -54,6 +55,8 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -77,13 +80,11 @@ jobs:
             curl
             unzip
 
-      - name: Download SatDump Windows Release
-        shell: msys2 {0}
+      - name: Download SatDump Windows Release & Source Headers
         run: |
-          WIN_ZIP_URL=$(curl -s https://api.github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*windows_x64.zip" | cut -d '"' -f 4 | head -n 1)
-          curl -L "$WIN_ZIP_URL" -o /tmp/satdump_win.zip
-          unzip -q /tmp/satdump_win.zip -d /c/satdump_win
-          git clone --depth 1 api.github.com/SatDump/SatDump.git /c/satdump_src
+          gh release download --repo SatDump/SatDump --pattern "*windows_x64.zip" --dir C:\satdump_tmp
+          Expand-Archive -Path C:\satdump_tmp\*windows_x64.zip -DestinationPath C:\satdump_win
+          gh repo clone SatDump/SatDump C:\satdump_src -- --depth 1
 
       - name: Build Windows .exe & Bundle DLLs
         shell: msys2 {0}
