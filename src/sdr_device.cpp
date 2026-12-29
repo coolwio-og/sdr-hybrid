@@ -17,7 +17,11 @@ static bool open_iq_file(const std::string& path, std::ifstream& f, bool& is_wav
     f.open(path, std::ios::binary);
     if (!f.is_open()) return false;
 
-    is_wav = false; g_wav_fmt = 1; g_wav_bits = 8; g_data_offset = 0;
+    bool is_cf32 = (path.size() >= 5 && path.substr(path.size() - 5) == ".cf32") ||
+                   (path.size() >= 4 && path.substr(path.size() - 4) == ".f32");
+    is_wav = is_cf32; g_wav_fmt = is_cf32 ? 3 : 1; g_wav_bits = is_cf32 ? 32 : 8; g_data_offset = 0;
+    std::smatch sm_sr;
+    if (std::regex_search(path, sm_sr, std::regex("([0-9]{5,8})SPS"))) out_sr = std::stoul(sm_sr[1].str());
     char riff[12];
     if (f.read(riff, 12) && std::string(riff, 4) == "RIFF" && std::string(riff + 8, 4) == "WAVE") {
         is_wav = true;
