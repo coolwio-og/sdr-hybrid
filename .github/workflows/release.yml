@@ -25,7 +25,7 @@ jobs:
             libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
             libnng-dev libomp-dev curl file fuse
           gh release download nightly --repo SatDump/SatDump --pattern "satdump_ubuntu_24.04_amd64.deb" --dir /tmp
-          sudo apt-get install -y /tmp/*ubuntu*amd64.deb
+          sudo apt-get install -y /tmp/satdump_ubuntu_24.04_amd64.deb
 
       - name: Build .deb & .tar.gz
         run: |
@@ -39,7 +39,7 @@ jobs:
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
           cp build/sdr_hybrid AppDir/usr/bin/
           sed "s/Icon=utilities-system-monitor/Icon=sdr-hybrid/" build/sdr-hybrid.desktop > AppDir/usr/share/applications/sdr-hybrid.desktop
-          python3 -c "import zlib,struct; w=h=256; raw=b\"\".join(b\"\x00\"+b\"\x00\xeb\xff\"*w for _ in range(h)); png=b\"\x89PNG\r\n\x1a\n\"+struct.pack(\">I4sIIBBBBB\",13,b\"IHDR\",w,h,8,2,0,0,0)+struct.pack(\">I\",zlib.crc32(b\"IHDR\"+struct.pack(\">IIBBBBB\",w,h,8,2,0,0,0)))+struct.pack(\">I\",len(zlib.compress(raw)))+b\"IDAT\"+zlib.compress(raw)+struct.pack(\">I\",zlib.crc32(b\"IDAT\"+zlib.compress(raw)))+b\"\x00\x00\x00\x00IEND\xaeB\`\x82\"; open(\"AppDir/usr/share/icons/hicolor/256x256/apps/sdr-hybrid.png\",\"wb\").write(png)" 
+          python3 -c 'import zlib,struct; w=h=256; raw=b"".join(b"\x00"+b"\x00\xeb\xff"*w for _ in range(h)); png=b"\x89PNG\r\n\x1a\n"+struct.pack(">I4sIIBBBBB",13,b"IHDR",w,h,8,2,0,0,0)+struct.pack(">I",zlib.crc32(b"IHDR"+struct.pack(">IIBBBBB",w,h,8,2,0,0,0)))+struct.pack(">I",len(zlib.compress(raw)))+b"IDAT"+zlib.compress(raw)+struct.pack(">I",zlib.crc32(b"IDAT"+zlib.compress(raw)))+b"\x00\x00\x00\x00IEND\xaeB`\x82"; open("AppDir/usr/share/icons/hicolor/256x256/apps/sdr-hybrid.png","wb").write(png)'
           gh release download --repo linuxdeploy/linuxdeploy --pattern "linuxdeploy-x86_64.AppImage" --dir /tmp
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
           NO_STRIP=1 /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
@@ -59,51 +59,54 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install MSYS2 Dependencies
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-rtl-sdr
-            mingw-w64-ucrt-x86_64-fftw
-            mingw-w64-ucrt-x86_64-glfw
-            mingw-w64-ucrt-x86_64-portaudio
-            mingw-w64-ucrt-x86_64-volk
-            mingw-w64-ucrt-x86_64-nlohmann-json
-            mingw-w64-ucrt-x86_64-nng
-            mingw-w64-ucrt-x86_64-sqlite3
-            curl
-            unzip
+      - name: Setup MSVC Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
 
       - name: Download SatDump Windows Release & Source Headers
         run: |
           gh release download nightly --repo SatDump/SatDump --pattern "SatDump-Windows_x64_Portable.zip" --dir C:\satdump_tmp
-          Expand-Archive -Path C:\satdump_tmp\*Windows_x64_Portable.zip -DestinationPath C:\satdump_win
+          Expand-Archive -Path C:\satdump_tmp\SatDump-Windows_x64_Portable.zip -DestinationPath C:\satdump_win
           gh repo clone SatDump/SatDump C:\satdump_src -- --depth 1
 
-      - name: Build Windows .exe & Bundle DLLs
-        shell: msys2 {0}
+      - name: Generate Import .lib from satdump_core.dll
         run: |
-          mkdir -p build_win && cd build_win
-          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DSATDUMP_DIR=/c/satdump_src \
-            -DSATDUMP_INCLUDE_DIR=/c/satdump_src/src-core \
-            -DSATDUMP_CORE_LIB=/c/satdump_win/satdump_core.dll \
+          cd C:\satdump_win
+          dumpbin /exports satdump_core.dll > exports.txt
+          python -c "
+          lines = open('exports.txt').readlines()
+          syms = []
+          for l in lines:
+              p = l.split()
+              if len(p) >= 4 and p[0].isdigit():
+                  syms.append(p[3])
+          with open('satdump_core.def', 'w') as f:
+              f.write('LIBRARY satdump_core\nEXPORTS\n' + '\n'.join('  ' + s for s in syms))
+          "
+          lib /def:satdump_core.def /out:satdump_core.lib /machine:x64
+
+      - name: Install Windows Dependencies via vcpkg
+        run: |
+          C:\vcpkg\vcpkg.exe install librtlsdr:x64-windows fftw3:x64-windows glfw3:x64-windows portaudio:x64-windows volk:x64-windows nlohmann-json:x64-windows nng:x64-windows sqlite3:x64-windows
+
+      - name: Build Windows .exe with MSVC & Package
+        run: |
+          mkdir build_win
+          cd build_win
+          cmake -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
+            -DSATDUMP_DIR=C:/satdump_src `
+            -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core `
+            -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib `
             ..
-          ninja
-          mkdir -p dist
-          cp sdr_hybrid.exe dist/
-          cp /c/satdump_win/*.dll dist/
-          cp -r /c/satdump_win/resources dist/
-          cp -r /c/satdump_win/plugins dist/
-          cp /c/satdump_win/satdump_cfg.json dist/
-          ldd sdr_hybrid.exe | grep '/ucrt64/bin' | awk '{print $3}' | xargs -I '{}' cp -v '{}' dist/
-          cd dist && zip -r ../../SDR-Hybrid-${{ github.ref_name }}-win64.zip .
+          cmake --build . --config Release --parallel
+          mkdir dist
+          Copy-Item Release\sdr_hybrid.exe dist\
+          Copy-Item C:\satdump_win\*.dll dist\
+          Copy-Item C:\vcpkg\installed\x64-windows\bin\*.dll dist\
+          Copy-Item -Recurse C:\satdump_win\resources dist\
+          Copy-Item -Recurse C:\satdump_win\plugins dist\
+          Copy-Item C:\satdump_win\satdump_cfg.json dist\
+          Compress-Archive -Path dist\* -DestinationPath ..\SDR-Hybrid-${{ github.ref_name }}-win64.zip
 
       - name: Upload Windows Release
         uses: softprops/action-gh-release@v2
