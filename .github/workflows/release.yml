@@ -1,13 +1,9 @@
 name: Build & Publish Release Packages
-
 on:
   push:
-    tags:
-      - 'v*'
-
+    tags: ['v*']
 permissions:
   contents: write
-
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
@@ -15,37 +11,23 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Install Build Dependencies & SatDump
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake git pkg-config \
-            librtlsdr-dev libfftw3-dev libglfw3-dev libgl1-mesa-dev \
-            portaudio19-dev libvolk-dev libpng-dev libjpeg-dev \
-            libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
-            libnng-dev libomp-dev curl file fuse
+          sudo apt-get update && sudo apt-get install -y build-essential cmake git pkg-config librtlsdr-dev libfftw3-dev libglfw3-dev libgl1-mesa-dev portaudio19-dev libvolk-dev libpng-dev libjpeg-dev libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev libnng-dev libomp-dev curl file fuse
           gh release download nightly --repo SatDump/SatDump --pattern "satdump_ubuntu_24.04_amd64.deb" --dir /tmp
           sudo apt-get install -y /tmp/satdump_ubuntu_24.04_amd64.deb
-
       - name: Build .deb & .tar.gz
         run: |
-          mkdir -p build && cd build
-          cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr ..
-          make -j$(nproc)
-          cpack -G "DEB;TGZ"
-
+          mkdir -p build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr .. && make -j$(nproc) && cpack -G "DEB;TGZ"
       - name: Build AppImage
         run: |
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
           cp build/sdr_hybrid AppDir/usr/bin/
           sed "s/Icon=utilities-system-monitor/Icon=sdr-hybrid/" build/sdr-hybrid.desktop > AppDir/usr/share/applications/sdr-hybrid.desktop
           python3 -c 'import zlib,struct; w=h=256; raw=b"".join(b"\x00"+b"\x00\xeb\xff"*w for _ in range(h)); png=b"\x89PNG\r\n\x1a\n"+struct.pack(">I4sIIBBBBB",13,b"IHDR",w,h,8,2,0,0,0)+struct.pack(">I",zlib.crc32(b"IHDR"+struct.pack(">IIBBBBB",w,h,8,2,0,0,0)))+struct.pack(">I",len(zlib.compress(raw)))+b"IDAT"+zlib.compress(raw)+struct.pack(">I",zlib.crc32(b"IDAT"+zlib.compress(raw)))+b"\x00\x00\x00\x00IEND\xaeB`\x82"; open("AppDir/usr/share/icons/hicolor/256x256/apps/sdr-hybrid.png","wb").write(png)'
-          gh release download --repo linuxdeploy/linuxdeploy --pattern "linuxdeploy-x86_64.AppImage" --dir /tmp
-          chmod +x /tmp/linuxdeploy-x86_64.AppImage
+          gh release download --repo linuxdeploy/linuxdeploy --pattern "linuxdeploy-x86_64.AppImage" --dir /tmp && chmod +x /tmp/linuxdeploy-x86_64.AppImage
           NO_STRIP=1 /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
-
-      - name: Upload Linux Artifacts
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
           files: |
             build/*.deb
@@ -58,57 +40,32 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-
-      - name: Setup MSVC Developer Command Prompt
-        uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Download SatDump Windows Release & Source Headers
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Download SatDump & RTL-SDR Blog V4 SDK
         run: |
           gh release download nightly --repo SatDump/SatDump --pattern "SatDump-Windows_x64_Portable.zip" --dir C:\satdump_tmp
           Expand-Archive -Path C:\satdump_tmp\SatDump-Windows_x64_Portable.zip -DestinationPath C:\satdump_win
           gh repo clone SatDump/SatDump C:\satdump_src -- --depth 1
-
-      - name: Generate Import .lib from satdump_core.dll
+          gh repo clone rtlsdrblog/rtl-sdr-blog C:\rtlsdr_src -- --depth 1
+      - name: Generate Import .libs
         run: |
           cd C:\satdump_win
-          dumpbin /exports satdump_core.dll > exports.txt
-          python -c "
-          lines = open('exports.txt').readlines()
-          syms = []
-          for l in lines:
-              p = l.split()
-              if len(p) >= 4 and p[0].isdigit():
-                  syms.append(p[3])
-          with open('satdump_core.def', 'w') as f:
-              f.write('LIBRARY satdump_core\nEXPORTS\n' + '\n'.join('  ' + s for s in syms))
-          "
-          lib /def:satdump_core.def /out:satdump_core.lib /machine:x64
-
-      - name: Install Windows Dependencies via vcpkg
+          foreach ($dll in @("satdump_core", "rtlsdr")) {
+            dumpbin /exports "$dll.dll" > "$dll.txt"
+            python -c "lines=open('$dll.txt').readlines(); syms=[l.split()[3] for l in lines if len(l.split())>=4 and l.split()[0].isdigit()]; open('$dll.def','w').write('LIBRARY $dll\nEXPORTS\n'+'\n'.join('  '+s for s in syms))"
+            lib /def:"$dll.def" /out:"$dll.lib" /machine:x64
+          }
+      - name: Install vcpkg Dependencies
+        run: C:\vcpkg\vcpkg.exe install fftw3:x64-windows glfw3:x64-windows portaudio:x64-windows volk:x64-windows nlohmann-json:x64-windows nng:x64-windows sqlite3:x64-windows
+      - name: Build Windows .exe & Package
         run: |
-          C:\vcpkg\vcpkg.exe install librtlsdr:x64-windows fftw3:x64-windows glfw3:x64-windows portaudio:x64-windows volk:x64-windows nlohmann-json:x64-windows nng:x64-windows sqlite3:x64-windows
-
-      - name: Build Windows .exe with MSVC & Package
-        run: |
-          mkdir build_win
-          cd build_win
-          cmake -G "Visual Studio 17 2022" -A x64 `
-            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake `
-            -DSATDUMP_DIR=C:/satdump_src `
-            -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core `
-            -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib `
-            ..
+          mkdir build_win && cd build_win
+          cmake -G "Visual Studio 17 2022" -A x64 -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake -DSATDUMP_DIR=C:/satdump_src -DSATDUMP_INCLUDE_DIR=C:/satdump_src/src-core -DSATDUMP_CORE_LIB=C:/satdump_win/satdump_core.lib -DRTLSDR_INCLUDE_DIR=C:/rtlsdr_src/include -DRTLSDR_LIB=C:/satdump_win/rtlsdr.lib ..
           cmake --build . --config Release --parallel
           mkdir dist
-          Copy-Item Release\sdr_hybrid.exe dist\
-          Copy-Item C:\satdump_win\*.dll dist\
-          Copy-Item C:\vcpkg\installed\x64-windows\bin\*.dll dist\
-          Copy-Item -Recurse C:\satdump_win\resources dist\
-          Copy-Item -Recurse C:\satdump_win\plugins dist\
-          Copy-Item C:\satdump_win\satdump_cfg.json dist\
+          Copy-Item Release\sdr_hybrid.exe, C:\satdump_win\*.dll, C:\vcpkg\installed\x64-windows\bin\*.dll, C:\satdump_win\satdump_cfg.json dist\
+          Copy-Item -Recurse C:\satdump_win\resources, C:\satdump_win\plugins dist\
           Compress-Archive -Path dist\* -DestinationPath ..\SDR-Hybrid-${{ github.ref_name }}-win64.zip
-
-      - name: Upload Windows Release
-        uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v2
         with:
           files: SDR-Hybrid-*-win64.zip
