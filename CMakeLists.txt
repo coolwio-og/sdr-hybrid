@@ -63,9 +63,10 @@ target_link_libraries(sdr_hybrid PRIVATE
     ${FFTW3_LIBRARIES}
     ${GLFW_LIBRARIES}
     ${PORTAUDIO_LIBRARIES}
-    pthread
-    dl
 )
+if(UNIX)
+    target_link_libraries(sdr_hybrid PRIVATE pthread dl)
+endif()
 
 if(EXISTS "${SATDUMP_BUILD_DIR}")
     set_target_properties(sdr_hybrid PROPERTIES BUILD_RPATH "${SATDUMP_BUILD_DIR}")

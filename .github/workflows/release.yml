@@ -38,9 +38,8 @@ jobs:
         run: |
           mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
           cp build/sdr_hybrid AppDir/usr/bin/
-          cp build/sdr-hybrid.desktop AppDir/usr/share/applications/
-          cp build/sdr-hybrid.desktop AppDir/
-          convert -size 256x256 xc:#0e121a -fill "#00ebff" -draw "circle 128,128 128,32" AppDir/sdr-hybrid.png 2>/dev/null || touch AppDir/sdr-hybrid.png
+          sed "s/Icon=utilities-system-monitor/Icon=sdr-hybrid/" build/sdr-hybrid.desktop > AppDir/usr/share/applications/sdr-hybrid.desktop
+          python3 -c "import zlib,struct; w=h=256; raw=b\"\".join(b\"\x00\"+b\"\x00\xeb\xff\"*w for _ in range(h)); png=b\"\x89PNG\r\n\x1a\n\"+struct.pack(\">I4sIIBBBBB\",13,b\"IHDR\",w,h,8,2,0,0,0)+struct.pack(\">I\",zlib.crc32(b\"IHDR\"+struct.pack(\">IIBBBBB\",w,h,8,2,0,0,0)))+struct.pack(\">I\",len(zlib.compress(raw)))+b\"IDAT\"+zlib.compress(raw)+struct.pack(\">I\",zlib.crc32(b\"IDAT\"+zlib.compress(raw)))+b\"\x00\x00\x00\x00IEND\xaeB\`\x82\"; open(\"AppDir/usr/share/icons/hicolor/256x256/apps/sdr-hybrid.png\",\"wb\").write(png)" 
           gh release download --repo linuxdeploy/linuxdeploy --pattern "linuxdeploy-x86_64.AppImage" --dir /tmp
           chmod +x /tmp/linuxdeploy-x86_64.AppImage
           NO_STRIP=1 /tmp/linuxdeploy-x86_64.AppImage --appdir AppDir --output appimage
