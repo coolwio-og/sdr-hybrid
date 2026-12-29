@@ -1,0 +1,110 @@
+name: Build & Publish Release Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Build Dependencies & SatDump
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git pkg-config \
+            librtlsdr-dev libfftw3-dev libglfw3-dev libgl1-mesa-dev \
+            portaudio19-dev libvolk-dev libpng-dev libjpeg-dev \
+            libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
+            libnng-dev libomp-dev curl file fuse
+          SATDUMP_DEB_URL=$(curl -s https://https://github.com | grep "browser_download_url.*ubuntu-24.04_amd64.deb" | cut -d '"' -f 4 | head -n 1)
+          curl -L "$SATDUMP_DEB_URL" -o /tmp/satdump.deb
+          sudo apt-get install -y /tmp/satdump.deb
+
+      - name: Build .deb & .tar.gz
+        run: |
+          mkdir -p build && cd build
+          cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr ..
+          make -j$(nproc)
+          cpack -G "DEB;TGZ"
+
+      - name: Build AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp build/sdr_hybrid AppDir/usr/bin/
+          cp build/sdr-hybrid.desktop AppDir/usr/share/applications/
+          cp build/sdr-hybrid.desktop AppDir/
+          convert -size 256x256 xc:#0e121a -fill "#00ebff" -draw "circle 128,128 128,32" AppDir/sdr-hybrid.png 2>/dev/null || touch AppDir/sdr-hybrid.png
+          curl -L https://https://github.com -o /tmp/linuxdeploy.AppImage
+          chmod +x /tmp/linuxdeploy.AppImage
+          NO_STRIP=1 /tmp/linuxdeploy.AppImage --appdir AppDir --output appimage
+
+      - name: Upload Linux Artifacts
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/*.deb
+            build/*.tar.gz
+            *.AppImage
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MSYS2 Dependencies
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-rtl-sdr
+            mingw-w64-x86_64-fftw
+            mingw-w64-x86_64-glfw
+            mingw-w64-x86_64-portaudio
+            mingw-w64-x86_64-volk
+            mingw-w64-x86_64-nlohmann-json
+            mingw-w64-x86_64-nng
+            curl
+            unzip
+
+      - name: Download SatDump Windows Release
+        shell: msys2 {0}
+        run: |
+          WIN_ZIP_URL=$(curl -s https://https://github.com | grep "browser_download_url.*windows_x64.zip" | cut -d '"' -f 4 | head -n 1)
+          curl -L "$WIN_ZIP_URL" -o /tmp/satdump_win.zip
+          unzip -q /tmp/satdump_win.zip -d /c/satdump_win
+          git clone --depth 1 https://https://github.com /c/satdump_src
+
+      - name: Build Windows .exe & Bundle DLLs
+        shell: msys2 {0}
+        run: |
+          mkdir -p build_win && cd build_win
+          cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSATDUMP_DIR=/c/satdump_src \
+            -DSATDUMP_INCLUDE_DIR=/c/satdump_src/src-core \
+            -DSATDUMP_CORE_LIB=/c/satdump_win/satdump_core.dll \
+            ..
+          ninja
+          mkdir -p dist
+          cp sdr_hybrid.exe dist/
+          cp /c/satdump_win/*.dll dist/
+          cp -r /c/satdump_win/resources dist/
+          cp -r /c/satdump_win/plugins dist/
+          cp /c/satdump_win/satdump_cfg.json dist/
+          ldd sdr_hybrid.exe | grep '/mingw64/bin' | awk '{print $3}' | xargs -I '{}' cp -v '{}' dist/
+          cd dist && zip -r ../../SDR-Hybrid-${{ github.ref_name }}-win64.zip .
+
+      - name: Upload Windows Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SDR-Hybrid-*-win64.zip
