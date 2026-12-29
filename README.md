@@ -1,6 +1,6 @@
 # SDR Hybrid (SDR++ UI + SatDump Core)
 
-A C++17 / OpenGL SDR receiver and live weather satellite decoder combining SDR++ style frequency/waterfall controls, SGP4 TLE pass tracking, and SatDump `v2.0.0` live decoding pipelines.
+A C++17 / OpenGL SDR receiver and live weather satellite decoder. Combines SDR++ and SAT dump kinda and some other features I want for an SDR application.
 
 ## Prebuilt Releases (`v1.0.1`)
 
