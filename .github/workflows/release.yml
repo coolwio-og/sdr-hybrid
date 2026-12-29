@@ -60,20 +60,20 @@ jobs:
       - name: Install MSYS2 Dependencies
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
+          msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-ninja
-            mingw-w64-x86_64-pkgconf
-            mingw-w64-x86_64-rtl-sdr
-            mingw-w64-x86_64-fftw
-            mingw-w64-x86_64-glfw
-            mingw-w64-x86_64-portaudio
-            mingw-w64-x86_64-volk
-            mingw-w64-x86_64-nlohmann-json
-            mingw-w64-x86_64-nng
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-rtl-sdr
+            mingw-w64-ucrt-x86_64-fftw
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-volk
+            mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-nng
             curl
             unzip
 
@@ -101,7 +101,7 @@ jobs:
           cp -r /c/satdump_win/resources dist/
           cp -r /c/satdump_win/plugins dist/
           cp /c/satdump_win/satdump_cfg.json dist/
-          ldd sdr_hybrid.exe | grep '/mingw64/bin' | awk '{print $3}' | xargs -I '{}' cp -v '{}' dist/
+          ldd sdr_hybrid.exe | grep '/ucrt64/bin' | awk '{print $3}' | xargs -I '{}' cp -v '{}' dist/
           cd dist && zip -r ../../SDR-Hybrid-${{ github.ref_name }}-win64.zip .
 
       - name: Upload Windows Release
