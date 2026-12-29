@@ -2,7 +2,7 @@
 
 A C++17 / OpenGL software-defined radio receiver and live weather satellite decoder. Basically SDR++ mashed with satdump and a sprinkle of my own features.
 
-![SDR Hybrid Screenshot](Hybrid.png)
+![SDR Hybrid Screenshot](hybrid.png)
 
 ## Features
 
