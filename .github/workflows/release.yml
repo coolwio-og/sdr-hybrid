@@ -22,7 +22,7 @@ jobs:
             portaudio19-dev libvolk-dev libpng-dev libjpeg-dev \
             libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
             libnng-dev libomp-dev curl file fuse
-          SATDUMP_DEB_URL=$(curl -s https://https://github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*ubuntu-24.04_amd64.deb" | cut -d '"' -f 4 | head -n 1)
+          SATDUMP_DEB_URL=$(curl -s https://api.github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*ubuntu-24.04_amd64.deb" | cut -d '"' -f 4 | head -n 1)
           curl -L "$SATDUMP_DEB_URL" -o /tmp/satdump.deb
           sudo apt-get install -y /tmp/satdump.deb
 
@@ -40,7 +40,7 @@ jobs:
           cp build/sdr-hybrid.desktop AppDir/usr/share/applications/
           cp build/sdr-hybrid.desktop AppDir/
           convert -size 256x256 xc:#0e121a -fill "#00ebff" -draw "circle 128,128 128,32" AppDir/sdr-hybrid.png 2>/dev/null || touch AppDir/sdr-hybrid.png
-          curl -L https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy.AppImage
+          curl -L api.github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage -o /tmp/linuxdeploy.AppImage
           chmod +x /tmp/linuxdeploy.AppImage
           NO_STRIP=1 /tmp/linuxdeploy.AppImage --appdir AppDir --output appimage
 
@@ -80,10 +80,10 @@ jobs:
       - name: Download SatDump Windows Release
         shell: msys2 {0}
         run: |
-          WIN_ZIP_URL=$(curl -s https://https://github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*windows_x64.zip" | cut -d '"' -f 4 | head -n 1)
+          WIN_ZIP_URL=$(curl -s https://api.github.com/repos/SatDump/SatDump/releases/latest | grep "browser_download_url.*windows_x64.zip" | cut -d '"' -f 4 | head -n 1)
           curl -L "$WIN_ZIP_URL" -o /tmp/satdump_win.zip
           unzip -q /tmp/satdump_win.zip -d /c/satdump_win
-          git clone --depth 1 https://github.com/SatDump/SatDump.git /c/satdump_src
+          git clone --depth 1 api.github.com/SatDump/SatDump.git /c/satdump_src
 
       - name: Build Windows .exe & Bundle DLLs
         shell: msys2 {0}
