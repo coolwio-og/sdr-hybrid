@@ -1,7 +1,7 @@
-# SDR Hybrid (SDR++ UI + SatDump Core)
+# SDR Hybrid (Custom ImGui UI + SatDump Core)
 
 A C++17 / OpenGL SDR receiver and live weather satellite decoder. Combines SDR++ and SAT dump kinda and some other features I want for an SDR application.
-
+Looks similar to SDR++ too.
 ## Prebuilt Releases (`v1.0.1`)
 
 Prebuilt packages are available on the [Releases](https://github.com) page:
