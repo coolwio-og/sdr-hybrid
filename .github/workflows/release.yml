@@ -24,7 +24,7 @@ jobs:
             portaudio19-dev libvolk-dev libpng-dev libjpeg-dev \
             libtiff-dev libzstd-dev libsqlite3-dev libcurl4-openssl-dev \
             libnng-dev libomp-dev curl file fuse
-          gh release download --repo SatDump/SatDump --pattern "*ubuntu*amd64.deb" --dir /tmp
+          gh release download nightly --repo SatDump/SatDump --pattern "satdump_ubuntu_24.04_amd64.deb" --dir /tmp
           sudo apt-get install -y /tmp/*ubuntu*amd64.deb
 
       - name: Build .deb & .tar.gz
@@ -77,12 +77,13 @@ jobs:
             mingw-w64-ucrt-x86_64-volk
             mingw-w64-ucrt-x86_64-nlohmann-json
             mingw-w64-ucrt-x86_64-nng
+            mingw-w64-ucrt-x86_64-sqlite3
             curl
             unzip
 
       - name: Download SatDump Windows Release & Source Headers
         run: |
-          gh release download --repo SatDump/SatDump --pattern "*Windows_x64_Portable.zip" --dir C:\satdump_tmp
+          gh release download nightly --repo SatDump/SatDump --pattern "SatDump-Windows_x64_Portable.zip" --dir C:\satdump_tmp
           Expand-Archive -Path C:\satdump_tmp\*Windows_x64_Portable.zip -DestinationPath C:\satdump_win
           gh repo clone SatDump/SatDump C:\satdump_src -- --depth 1
 
