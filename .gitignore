@@ -5,3 +5,6 @@ bookmarks.txt
 *.raw
 *.cadu
 *.png
+
+build_win/
+*.zip

@@ -1,0 +1,33 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y \
+    cmake ninja-build git curl zip unzip python3 pkg-config wine64 msitools ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/mstorsjo/msvc-wine.git /tmp/msvc-wine \
+    && /tmp/msvc-wine/vsdownload.py --accept-license --dest /opt/msvc \
+    && /tmp/msvc-wine/install.sh /opt/msvc \
+    && rm -rf /tmp/msvc-wine
+
+RUN apt-get update && apt-get install -y build-essential && rm -rf /var/lib/apt/lists/*
+ENV PATH="/opt/msvc/bin/x64:${PATH}"
+ENV WINEPREFIX="/root/.wine"
+
+RUN wineboot -i && wineserver -w \
+    && apt-get update && apt-get install -y \
+        libfftw3-dev libglfw3-dev portaudio19-dev libvolk-dev nlohmann-json3-dev libnng-dev libsqlite3-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /opt/win_include \
+    && cp -r /usr/include/fftw3.h /usr/include/GLFW /usr/include/portaudio.h /usr/include/volk /usr/include/nlohmann /usr/include/nng /usr/include/sqlite3.h /opt/win_include/
+
+RUN mkdir -p /opt/satdump_win \
+    && curl -L "https://github.com/SatDump/SatDump/releases/download/nightly/SatDump-Windows_x64_Portable.zip" -o /tmp/sd.zip \
+    && unzip -q /tmp/sd.zip -d /opt/satdump_win \
+    && rm /tmp/sd.zip \
+    && git clone --depth 1 https://github.com/SatDump/SatDump.git /opt/satdump_src \
+    && git clone --depth 1 https://github.com/rtlsdrblog/rtl-sdr-blog.git /opt/rtlsdr_src
+
+RUN python3 -c "import subprocess, os, glob; os.chdir('/opt/satdump_win'); dlls=[os.path.basename(p)[:-4] for p in glob.glob('*.dll')]; [ (open(f'{d}.def','w').write('LIBRARY '+d+'\nEXPORTS\n'+'\n'.join('  '+l.split()[3] for l in subprocess.check_output(['/opt/msvc/bin/x64/dumpbin','/exports',f'{d}.dll'],text=True).splitlines() if len(l.split())>=4 and l.split()[0].isdigit())), subprocess.check_call(['/opt/msvc/bin/x64/lib',f'/def:{d}.def',f'/out:{d}.lib','/machine:x64'])) for d in dlls ]"
+
+WORKDIR /src
