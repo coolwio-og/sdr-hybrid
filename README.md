@@ -1,7 +1,8 @@
 # SDR Hybrid
 
 A C++17 / OpenGL software-defined radio receiver and live weather satellite decoder. Basically SDR++ mashed with satdump and a sprinkle of my own features.
-![SDR Hybrid Screenshot](docs/screenshot.png)
+
+![SDR Hybrid Screenshot](Hybrid.png)
 
 ## Features
 
@@ -42,8 +43,6 @@ Prebuilt packages and checksums (`SHA256SUMS.txt`) are available on the [GitHub 
 ---
 
 ## Building from Source (Debian / Ubuntu)
-
-For full packaging instructions (`.deb`, `.tar.gz`, `.AppImage`, and Docker-based Windows cross-compilation), see [BUILD.md](BUILD.md).
 
 ### 1. Install Build Dependencies
 ```bash
