@@ -93,3 +93,10 @@ docker/
 scripts/
   build_windows.sh   # Windows build script
 ```
+
+## Post-Build Workflow (Auto-Commit/Push)
+After a successful build and launch verification:
+```bash
+git add -A && git commit -m "chore: verified build $(date +%F)" && git push origin main
+```
+This auto-commits all tracked changes with a timestamped message and pushes to origin main. Build dirs and temp files are ignored via `.gitignore`.
