@@ -22,7 +22,7 @@ void CtlServer::start() {
     
     server_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd_ < 0) {
-        std::cerr << "[CTL] Failed to create socket\n";
+        std::cerr << "[CTL] Failed to create socket: " << strerror(errno) << "\n";
         return;
     }
     
@@ -35,14 +35,14 @@ void CtlServer::start() {
     addr.sin_port = htons(port_);
     
     if (bind(server_fd_, (sockaddr*)&addr, sizeof(addr)) < 0) {
-        std::cerr << "[CTL] Failed to bind to port " << port_ << "\n";
+        std::cerr << "[CTL] Failed to bind to port " << port_ << ": " << strerror(errno) << "\n";
         close(server_fd_);
         server_fd_ = -1;
         return;
     }
     
     if (listen(server_fd_, 5) < 0) {
-        std::cerr << "[CTL] Failed to listen\n";
+        std::cerr << "[CTL] Failed to listen: " << strerror(errno) << "\n";
         close(server_fd_);
         server_fd_ = -1;
         return;
@@ -50,7 +50,7 @@ void CtlServer::start() {
     
     running_.store(true);
     server_thread_ = std::thread(&CtlServer::run_server, this);
-    std::cout << "[CTL] Control server listening on 127.0.0.1:" << port_ << "\n";
+    std::cout << "[CTL] Control server listening on 127.0.0.1:" << port_ << "\n" << std::flush;
 }
 
 void CtlServer::stop() {
@@ -117,8 +117,11 @@ void CtlServer::handle_client(int client_fd) {
             std::string line = partial.substr(0, pos);
             partial.erase(0, pos + 1);
             
-            // Trim whitespace
-            line.erase(std::remove_if(line.begin(), line.end(), ::isspace), line.end());
+            // Trim leading/trailing whitespace only (preserve internal spaces for args)
+            size_t start = line.find_first_not_of(" \t\r\n");
+            size_t end = line.find_last_not_of(" \t\r\n");
+            if (start == std::string::npos) continue;
+            line = line.substr(start, end - start + 1);
             if (line.empty()) continue;
             
             std::string response = process_command(line);

@@ -29,6 +29,8 @@ public:
         uint16_t pi_code = 0;          // Program Identification
         bool valid = false;
         bool rds_lock = false;
+        bool sync_locked = false;      // RDS sync achieved (blocks decoded)
+        int valid_blocks = 0;          // Number of valid blocks decoded
 
         // Diagnostics
         int blocks_decoded = 0;
@@ -117,13 +119,17 @@ private:
     // Clock recovery for 2375 half-bits/sec (Manchester, Gardner TED, 2 samples/half-bit)
     double timing_phase = 0.0;
     double timing_step = 0.0;
-    double timing_alpha = 0.01;
+    double timing_alpha = 0.02;  // Increased for faster clock acquisition
     double last_sample = 0.0;
     double mid_sample = 0.0;
 
     // Manchester/biphase half-bit buffer
     int half_bit_buffer[2] = {0, 0};
     int half_bit_idx = 0;
+
+    // Manchester phase tracking: 0 = even half-bits, 1 = odd half-bits
+    int manchester_phase = 0;
+    bool manchester_phase_valid = false;
 
     // Bit stream
     std::vector<uint8_t> bit_buffer;
