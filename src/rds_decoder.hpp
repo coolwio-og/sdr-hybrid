@@ -8,6 +8,12 @@
 #include <string>
 #include <cstdint>
 
+// NaN guard
+inline double sanitize(double v) {
+    if (!std::isfinite(v)) return 0.0;
+    return v;
+}
+
 class RDSDecoder {
 public:
     struct RDSData {
@@ -98,6 +104,10 @@ private:
     double nco_freq = RDS_SUBCARRIER_HZ;
     double pll_alpha = 0.01;
     double pll_beta = 0.001;
+
+    // PLL loop filter state (moved from static in function)
+    double pll_i_lp = 0.0;
+    double pll_q_lp = 0.0;
 
     // Clock recovery for 1187.5 bps (Gardner TED, 2 samples/symbol)
     double timing_phase = 0.0;

@@ -1,6 +1,7 @@
 #include "rds_decoder.hpp"
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 
 RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
     design_bandpass(RDS_SUBCARRIER_HZ, RDS_SUBCARRIER_BW, fs_in);
@@ -18,14 +19,24 @@ void RDSDecoder::design_bandpass(double fc, double bw, double fs) {
     double wc = 2.0 * M_PI * fc / fs;
     double wbw = 2.0 * M_PI * bw / fs;
 
-    double alpha = std::sin(wc) * std::sinh(wbw / 2.0) / (std::cosh(wbw / 2.0) + std::cos(wc));
-    double beta = std::sqrt((1.0 - alpha) * (1.0 - alpha) + std::sin(wc) * std::sin(wc)) - std::cos(wc);
+    double denom = std::cosh(wbw / 2.0) + std::cos(wc);
+    if (std::abs(denom) < 1e-12) denom = 1e-12;
+    double alpha = std::sin(wc) * std::sinh(wbw / 2.0) / denom;
+    alpha = sanitize(alpha);
 
-    double b0 = alpha / (1.0 + alpha);
+    double beta_sq = (1.0 - alpha) * (1.0 - alpha) + std::sin(wc) * std::sin(wc);
+    if (beta_sq < 0) beta_sq = 0;
+    double beta = std::sqrt(beta_sq) - std::cos(wc);
+    beta = sanitize(beta);
+
+    double denom2 = 1.0 + alpha;
+    if (std::abs(denom2) < 1e-12) denom2 = 1e-12;
+
+    double b0 = sanitize(alpha / denom2);
     double b1 = 0.0;
-    double b2 = -alpha / (1.0 + alpha);
-    double a1 = -2.0 * beta / (1.0 + alpha);
-    double a2 = (1.0 - alpha) / (1.0 + alpha);
+    double b2 = sanitize(-alpha / denom2);
+    double a1 = sanitize(-2.0 * beta / denom2);
+    double a2 = sanitize((1.0 - alpha) / denom2);
 
     bp_filter1.b0 = b0; bp_filter1.b1 = b1; bp_filter1.b2 = b2;
     bp_filter1.a1 = a1; bp_filter1.a2 = a2;
@@ -85,10 +96,17 @@ void RDSDecoder::process(const float* discriminator_out, int num_samples) {
 }
 
 double RDSDecoder::bandpass(double signal) {
-    return bp_filter2.process(bp_filter1.process(signal));
+    signal = sanitize(signal);
+    double out1 = bp_filter1.process(signal);
+    double out2 = bp_filter2.process(out1);
+    return sanitize(out2);
 }
 
 double RDSDecoder::pll_process(double signal) {
+    signal = sanitize(signal);
+    nco_phase = sanitize(nco_phase);
+    nco_freq = sanitize(nco_freq);
+
     // Squaring loop for 57 kHz subcarrier recovery
     // Multiply signal by cos(2*nco_phase) and sin(2*nco_phase) to get I/Q at 2x frequency
     double double_phase = 2.0 * nco_phase;
@@ -101,28 +119,33 @@ double RDSDecoder::pll_process(double signal) {
 
     // Low-pass filter (simple IIR) to extract phase error
     // Using a simple leaky integrator for the loop filter
-    static double i_lp = 0.0, q_lp = 0.0;
     const double lp_alpha = 0.1;
-    i_lp = (1.0 - lp_alpha) * i_lp + lp_alpha * i_baseband;
-    q_lp = (1.0 - lp_alpha) * q_lp + lp_alpha * q_baseband;
+    pll_i_lp = sanitize((1.0 - lp_alpha) * pll_i_lp + lp_alpha * i_baseband);
+    pll_q_lp = sanitize((1.0 - lp_alpha) * pll_q_lp + lp_alpha * q_baseband);
 
     // Phase error = atan2(Q, I) / 2 (divide by 2 because we doubled the frequency)
-    double phase_error = std::atan2(q_lp, i_lp) * 0.5;
+    // Guard against atan2(0,0) which is 0 but safe
+    double phase_error = 0.0;
+    if (std::abs(pll_i_lp) > 1e-12 || std::abs(pll_q_lp) > 1e-12) {
+        phase_error = std::atan2(pll_q_lp, pll_i_lp) * 0.5;
+    }
+    phase_error = sanitize(phase_error);
 
-    // Loop filter
-    nco_freq += pll_beta * phase_error;
-    nco_phase += pll_alpha * phase_error + 2.0 * M_PI * nco_freq / fs_in;
+    // Loop filter with clamping
+    nco_freq = sanitize(nco_freq + pll_beta * phase_error);
+    nco_phase = sanitize(nco_phase + pll_alpha * phase_error + 2.0 * M_PI * nco_freq / fs_in);
 
     // Wrap phase
     if (nco_phase > M_PI) nco_phase -= 2.0 * M_PI;
     if (nco_phase < -M_PI) nco_phase += 2.0 * M_PI;
 
     // Update carrier lock status (based on loop filter output magnitude)
-    double carrier_mag = std::sqrt(i_lp * i_lp + q_lp * q_lp);
+    double carrier_mag = std::sqrt(pll_i_lp * pll_i_lp + pll_q_lp * pll_q_lp);
+    carrier_mag = sanitize(carrier_mag);
     {
         std::lock_guard<std::mutex> lock(rds_mutex);
         rds_data.carrier_level = carrier_mag;
-        rds_data.carrier_locked = (carrier_mag > 0.1);
+        rds_data.carrier_locked = (carrier_mag > 0.05);  // Lower threshold
     }
 
     // Return coherent demodulation: signal * cos(nco_phase)
@@ -131,17 +154,17 @@ double RDSDecoder::pll_process(double signal) {
 
 double RDSDecoder::clock_recovery(double signal) {
     // Gardner Timing Error Detector for BPSK at 2 samples per symbol
-    double sample = signal;
+    double sample = sanitize(signal);
 
-    double s0 = last_sample;
+    double s0 = sanitize(last_sample);
     double s1 = sample;
-    double s_mid = mid_sample;
+    double s_mid = sanitize(mid_sample);
 
     // Gardner TED: error = (s1 - s0) * s_mid
-    double error = (s1 - s0) * s_mid;
+    double error = sanitize((s1 - s0) * s_mid);
 
     // Update timing phase
-    timing_phase += timing_step + timing_alpha * error;
+    timing_phase = sanitize(timing_phase + timing_step + timing_alpha * error);
 
     mid_sample = sample;
     last_sample = sample;
