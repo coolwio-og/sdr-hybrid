@@ -63,13 +63,17 @@ private:
     static constexpr double RDS_SUBCARRIER_BW = 2400.0;  // ±2.4 kHz around 57 kHz
 
     // 26-bit RDS block structure: 16-bit data + 10-bit CRC/checkword
-    // Offset words: A=0x0000, B=0x0000, C=0x03FC, D=0x0000, C'=0x03FC, E=0x0000
-    static constexpr uint16_t OFFSET_A = 0x0000;
-    static constexpr uint16_t OFFSET_B = 0x0000;
-    static constexpr uint16_t OFFSET_C = 0x03FC;
-    static constexpr uint16_t OFFSET_C_PRIME = 0x03FC;
-    static constexpr uint16_t OFFSET_D = 0x0000;
-    static constexpr uint16_t OFFSET_E = 0x0000;
+    // Offset words per EN 50067 (RDS standard):
+    // A=0x0FC, B=0x198, C=0x168, C'=0x350, D=0x1B4, E=0x000
+    static constexpr uint16_t OFFSET_A = 0x0FC;
+    static constexpr uint16_t OFFSET_B = 0x198;
+    static constexpr uint16_t OFFSET_C = 0x168;
+    static constexpr uint16_t OFFSET_C_PRIME = 0x350;
+    static constexpr uint16_t OFFSET_D = 0x1B4;
+    static constexpr uint16_t OFFSET_E = 0x000;
+
+    // Manchester/biphase decoding constants
+    static constexpr double RDS_HALF_BAUD_RATE = 2375.0;  // 2x baud for Manchester (half-bits/sec)
 
     // PTY names (32 entries, 0-31)
 public:
@@ -110,15 +114,16 @@ private:
     double pll_i_lp = 0.0;
     double pll_q_lp = 0.0;
 
-    // Clock recovery for 1187.5 bps (Gardner TED, 2 samples/symbol)
+    // Clock recovery for 2375 half-bits/sec (Manchester, Gardner TED, 2 samples/half-bit)
     double timing_phase = 0.0;
     double timing_step = 0.0;
     double timing_alpha = 0.01;
     double last_sample = 0.0;
     double mid_sample = 0.0;
 
-    // BPSK demodulator with differential decoding
-    double prev_raw_bit = 0.0;
+    // Manchester/biphase half-bit buffer
+    int half_bit_buffer[2] = {0, 0};
+    int half_bit_idx = 0;
 
     // Bit stream
     std::vector<uint8_t> bit_buffer;

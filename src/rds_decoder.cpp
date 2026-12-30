@@ -6,8 +6,9 @@
 RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
     design_bandpass(RDS_SUBCARRIER_HZ, RDS_SUBCARRIER_BW, fs_in);
 
-    // Timing recovery step for 1187.5 symbols/sec at fs_in (2 samples per symbol)
-    timing_step = RDS_BAUD_RATE * 2.0 / fs_in;
+    // Timing recovery step for 2375 half-bits/sec (Manchester half-bit rate) at fs_in
+    // 2 samples per half-bit at 2375 Hz
+    timing_step = RDS_HALF_BAUD_RATE * 2.0 / fs_in;
 
     // PLL parameters for 57 kHz carrier recovery
     pll_alpha = 0.01;
@@ -15,8 +16,7 @@ RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
 }
 
 void RDSDecoder::design_bandpass(double fc, double bw, double fs) {
-    // Use wider bandwidth for stable biquad (Q ≈ 10 instead of 23.75)
-    double design_bw = bw * 2.5;  // 6000 Hz instead of 2400 Hz
+    (void)bw;  // Use fixed R=0.92 for stability, independent of bw
     
     double wc = 2.0 * M_PI * fc / fs;
 
@@ -59,7 +59,8 @@ void RDSDecoder::reset() {
     timing_phase = 0.0;
     last_sample = 0.0;
     mid_sample = 0.0;
-    prev_raw_bit = 0.0;
+    half_bit_buffer[0] = half_bit_buffer[1] = 0;
+    half_bit_idx = 0;
     bit_buffer.clear();
     sync_state = 0;
     blocks_collected = 0;
@@ -178,7 +179,7 @@ double RDSDecoder::pll_process(double signal) {
 }
 
 double RDSDecoder::clock_recovery(double signal) {
-    // Gardner Timing Error Detector for BPSK at 2 samples per symbol
+    // Gardner Timing Error Detector for BPSK at 2 samples per half-bit (Manchester)
     double sample = sanitize(signal);
 
     double s0 = sanitize(last_sample);
@@ -194,31 +195,40 @@ double RDSDecoder::clock_recovery(double signal) {
     mid_sample = sample;
     last_sample = sample;
 
-    // Output bit when timing phase crosses 1.0
+    // Output HALF-BIT when timing phase crosses 1.0 (2375 Hz half-bit rate)
     if (timing_phase >= 1.0) {
         timing_phase -= 1.0;
         {
             std::lock_guard<std::mutex> lock(rds_mutex);
             rds_data.clock_locked = true;
         }
+        // Return raw half-bit value (0 or 1) at 2375 Hz
         return sample > 0.0 ? 1 : 0;
     }
 
-    return -1;  // No bit ready
+    return -1;  // No half-bit ready
 }
 
-void RDSDecoder::process_bit(int raw_bit) {
-    // RDS uses differential encoding (Manchester/biphase): bit = raw_bit ^ prev_raw_bit
-    int bit = raw_bit ^ (prev_raw_bit > 0.5 ? 1 : 0);
-    prev_raw_bit = raw_bit;
-
-    // Build 26-bit blocks
-    current_block26 = (current_block26 << 1) | static_cast<uint32_t>(bit);
-    current_block_bits++;
-
-    if (current_block_bits >= 26) {
-        // We have a full 26-bit block, check sync
-        check_sync(current_block26);
+void RDSDecoder::process_bit(int half_bit) {
+    // Manchester/biphase decoding: pair consecutive half-bits to get bits
+    // Manchester encoding: transition at start of bit = 1, no transition = 0
+    // In differential Manchester: bit = half_bit[0] ^ half_bit[1]
+    
+    // Store half-bits in buffer
+    half_bit_buffer[half_bit_idx] = half_bit;
+    half_bit_idx = 1 - half_bit_idx;  // Toggle 0 <-> 1
+    
+    // When we have a pair, decode the Manchester bit
+    if (half_bit_idx == 0) {
+        int bit = half_bit_buffer[0] ^ half_bit_buffer[1];
+        
+        // Build 26-bit blocks
+        current_block26 = (current_block26 << 1) | static_cast<uint32_t>(bit);
+        current_block_bits++;
+        
+        if (current_block_bits >= 26) {
+            check_sync(current_block26);
+        }
     }
 }
 
