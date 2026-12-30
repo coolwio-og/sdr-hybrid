@@ -1,12 +1,15 @@
 #include "satdump_bridge.hpp"
 #include "settings.hpp"
 #include "tracking.hpp"
+#include "rds_decoder.hpp"
+#include "bandplan.hpp"
 #pragma once
 #include <vector>
 #include <atomic>
 #include <mutex>
 #include <cstdint>
 #include <algorithm>
+#include <memory>
 #include "demodulator.hpp"
 #include "recorder.hpp"
 #include "audio_recorder.hpp"
@@ -64,6 +67,11 @@ struct AppState {
     AppSettings settings;
     PassPredictor tracker;
     SatDumpBridge satdump_bridge;
+    std::unique_ptr<RDSDecoder> rds_decoder;
+    BandPlanManager bandplan_mgr;
     bool show_settings_modal = false;
+    bool show_bandplan = true;
+    int bandplan_idx = 0;
+    uint64_t last_vfo_freq = 0;
 };
 

@@ -19,6 +19,8 @@ public:
     std::atomic<float> signal_db{-100.0f};
     std::atomic<float> audio_level{0.0f};
     std::function<void(const float*, int)> audio_rec_tap;
+    // Raw WFM baseband tap (before de-emphasis) for RDS decoding
+    std::function<void(const float*, int, double, uint32_t)> rds_tap;
 
     AudioDemodulator(double in_rate = 2048000.0, double out_rate = 48000.0)
         : fs_in(in_rate), fs_out(out_rate), ring_buf(RING_CAP, 0.0f) {
@@ -64,6 +66,17 @@ public:
         }
 
         DemodMode m = static_cast<DemodMode>(mode.load());
+
+        // Tap raw WFM baseband (after freq shift + decimation, before de-emphasis) for RDS
+        if (rds_tap && !mid_buf.empty() && m == DemodMode::WFM) {
+            static std::vector<float> rds_iq;
+            rds_iq.resize(mid_buf.size() * 2);
+            for (size_t i = 0; i < mid_buf.size(); ++i) {
+                rds_iq[2 * i] = mid_buf[i].real();
+                rds_iq[2 * i + 1] = mid_buf[i].imag();
+            }
+            rds_tap(rds_iq.data(), static_cast<int>(mid_buf.size()), fs_in, static_cast<uint32_t>(vfo_bw.load()));
+        }
         double pwr_sum = 0.0;
         for (const auto& z : mid_buf) pwr_sum += std::norm(z);
         float cur_db = 10.0f * std::log10(static_cast<float>(pwr_sum / std::max<size_t>(1, mid_buf.size())) + 1e-12f);

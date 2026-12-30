@@ -251,6 +251,27 @@ void RenderSidebar(AppState& state) {
         dl->AddRectFilled(a0, ImVec2(a0.x + mw * std::clamp(state.demod.audio_level.load(), 0.0f, 1.0f), a0.y + 10.0f), IM_COL32(0, 195, 255, 220), 2.0f);
         ImGui::Dummy(ImVec2(mw, 14.0f));
 
+        // RDS Decoder Display (only for WFM mode)
+        if (state.demod.mode.load() == 0 && state.rds_decoder) {  // WFM
+            ImGui::Separator();
+            ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "RDS Decoder");
+            auto rds = state.rds_decoder->get_data();
+            ImGui::BeginChild("RDSInfo", ImVec2(0, 80), true);
+            if (rds.valid) {
+                ImGui::Text("Station: %s", rds.ps_name.empty() ? "---" : rds.ps_name.c_str());
+                ImGui::Text("Radio Text: %s", rds.radiotext.empty() ? "---" : rds.radiotext.c_str());
+                ImGui::SameLine();
+                ImGui::TextColored(rds.rds_lock ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
+                    rds.rds_lock ? " RDS LOCK" : " SEARCHING");
+                ImGui::Text("PTY: %s (%d) | PI: %04X | TP:%d TA:%d",
+                    (rds.pty < 32) ? RDSDecoder::PTY_NAMES[rds.pty] : "Unknown",
+                    rds.pty, rds.pi_code, rds.tp, rds.ta);
+            } else {
+                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "No RDS data (tune to FM station)");
+            }
+            ImGui::EndChild();
+        }
+
         bool arec_on = state.audio_recorder.is_recording.load();
         ImGui::PushStyleColor(ImGuiCol_Button, arec_on ? IM_COL32(200, 45, 45, 255) : IM_COL32(45, 130, 210, 255));
         if (ImGui::Button(arec_on ? "Stop Audio Rec" : "Record Audio (.wav)", ImVec2(-1, 26))) {
@@ -282,6 +303,25 @@ void RenderSidebar(AppState& state) {
         ImGui::Combo("##Cmap", &state.colormap_idx, cmap_names, 5);
         ImGui::Text("Split Ratio"); ImGui::SetNextItemWidth(-1);
         ImGui::SliderFloat("##Split", &state.spec_ratio, 0.2f, 0.8f, "%.2f");
+
+        ImGui::Separator();
+        ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "Band Plan Overlay");
+        ImGui::Checkbox("Show Band Plan", &state.show_bandplan);
+        if (state.show_bandplan) {
+            auto plan_names = state.bandplan_mgr.get_plan_names();
+            if (!plan_names.empty()) {
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::Combo("##BandPlan", &state.bandplan_idx, [](void* data, int idx, const char** out) {
+                    auto* names = static_cast<std::vector<std::string>*>(data);
+                    *out = (*names)[idx].c_str();
+                    return true;
+                }, &plan_names, plan_names.size())) {
+                    state.bandplan_mgr.select_plan(plan_names[state.bandplan_idx]);
+                }
+            } else {
+                ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "No band plans found in ./bandplans/");
+            }
+        }
     }
     if (ImGui::CollapsingHeader("Baseband Recorder")) {
         static int rec_fmt = 0;
@@ -580,6 +620,36 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
         draw->AddPolyline(pts.data(), count, IM_COL32(0, 230, 255, 255), 0, 1.5f);
     }
     draw->AddRect(p0, p1, IM_COL32(60, 75, 95, 255));
+
+    // Band Plan Overlay on spectrum plot
+    if (state.show_bandplan) {
+        auto entries = state.bandplan_mgr.get_entries_in_range(static_cast<uint64_t>(vis_start), static_cast<uint64_t>(vis_start + vis_span));
+        for (const auto& entry : entries) {
+            double entry_start = std::max(static_cast<double>(entry.start_hz), vis_start);
+            double entry_end = std::min(static_cast<double>(entry.end_hz), vis_start + vis_span);
+            if (entry_end <= entry_start) continue;
+
+            float x0 = p0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
+            float x1 = p0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
+            if (x1 <= x0) continue;
+
+            uint32_t color = entry.color;
+            uint32_t trans_color = (color & 0x00FFFFFF) | 0x40000000;  // ~25% alpha
+            uint32_t label_color = (color & 0x00FFFFFF) | 0xE0000000;  // ~88% alpha
+
+            // Draw band bar
+            draw->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y), trans_color);
+            draw->AddRect(ImVec2(x0, p0.y), ImVec2(x1, p1.y), label_color, 0.0f, 0, 1.0f);
+
+            // Draw label
+            char label[64];
+            snprintf(label, sizeof(label), "%s", entry.name.c_str());
+            float tw = ImGui::CalcTextSize(label).x;
+            float label_x = std::clamp(x0 + 4.0f, p0.x + 2.0f, p1.x - tw - 2.0f);
+            draw->AddText(ImVec2(label_x, p0.y + 4.0f), label_color, label);
+        }
+    }
+
     ImGui::Dummy(ImVec2(avail.x, spec_h));
 
     ImVec2 ax0 = ImGui::GetCursorScreenPos(), ax1 = ImVec2(ax0.x + avail.x, ax0.y + axis_h);
@@ -624,9 +694,40 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
     bool in_canvas = !in_axis && (mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= wf1.y);
     bool near_edge = in_canvas && (std::abs(mouse.x - (vfo_x - half_w)) < 6.0f || std::abs(mouse.x - (vfo_x + half_w)) < 6.0f);
 
+    // Check for band plan bar click
+    bool bandplan_clicked = false;
+    BandPlanEntry clicked_entry{};
+    if (state.show_bandplan && in_canvas && !near_edge) {
+        auto entries = state.bandplan_mgr.get_entries_in_range(static_cast<uint64_t>(vis_start), static_cast<uint64_t>(vis_start + vis_span));
+        for (const auto& entry : entries) {
+            double entry_start = std::max(static_cast<double>(entry.start_hz), vis_start);
+            double entry_end = std::min(static_cast<double>(entry.end_hz), vis_start + vis_span);
+            if (entry_end <= entry_start) continue;
+            float x0 = p0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
+            float x1 = p0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
+            if (mouse.x >= x0 && mouse.x <= x1) {
+                bandplan_clicked = true;
+                clicked_entry = entry;
+                break;
+            }
+        }
+    }
+
     if (in_axis || near_edge || drag_mode == 2 || drag_mode == 3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     if (ImGui::IsMouseClicked(0)) {
-        if (in_axis) { drag_mode = 3; last_drag_x = mouse.x; }
+        if (bandplan_clicked) {
+            // Tune to center of band plan entry and switch to default mode
+            uint64_t center_freq = (clicked_entry.start_hz + clicked_entry.end_hz) / 2;
+            state.center_freq.store(center_freq);
+            state.vfo_freq.store(center_freq);
+            // Map mode string to DemodMode enum
+            if (clicked_entry.mode == "WFM") state.demod.mode.store(0);
+            else if (clicked_entry.mode == "NFM") state.demod.mode.store(1);
+            else if (clicked_entry.mode == "AM") state.demod.mode.store(2);
+            else if (clicked_entry.mode == "USB") state.demod.mode.store(3);
+            else if (clicked_entry.mode == "LSB") state.demod.mode.store(4);
+            if (state.rds_decoder) state.rds_decoder->reset();
+        } else if (in_axis) { drag_mode = 3; last_drag_x = mouse.x; }
         else if (in_canvas) { drag_mode = near_edge ? 2 : 1; }
     }
     if (!ImGui::IsMouseDown(0)) drag_mode = 0;

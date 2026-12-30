@@ -70,11 +70,26 @@ int main() {
 
     AppState state;
     state.satdump_bridge.init();
+    state.rds_decoder = std::make_unique<RDSDecoder>(2048000.0);
+    state.bandplan_mgr.load_from_directory("bandplans");
+    state.bandplan_mgr.select_plan("New Zealand");
     state.gain_tenths.store(static_cast<int>(state.settings.default_gain * 10.0f));
     if (state.settings.auto_update_tles)
         state.tracker.update_tles_async(state.settings.observer_lat, state.settings.observer_lon, state.settings.observer_alt, state.settings.min_pass_el);
     else
         state.tracker.compute_passes(state.settings.observer_lat, state.settings.observer_lon, state.settings.observer_alt, state.settings.min_pass_el);
+
+    // Set up RDS tap callback
+    state.demod.rds_tap = [&](const float* iq_samples, int num_samples, double fs_in, uint32_t vfo_bw) {
+        uint64_t cf = state.center_freq.load();
+        uint64_t vfo = state.vfo_freq.load();
+        // Reset RDS decoder when VFO frequency changes significantly
+        if (state.last_vfo_freq != 0 && std::abs(static_cast<int64_t>(vfo) - static_cast<int64_t>(state.last_vfo_freq)) > 50000) {
+            state.rds_decoder->reset();
+        }
+        state.last_vfo_freq = vfo;
+        state.rds_decoder->process(iq_samples, num_samples, static_cast<double>(cf), static_cast<uint32_t>(vfo));
+    };
     int tex_w = 1024;
     std::vector<uint32_t> wf_pixels(tex_w * WF_HEIGHT, 0xFF280000);
     GLuint wf_tex = 0;

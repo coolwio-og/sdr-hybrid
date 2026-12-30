@@ -1,0 +1,144 @@
+#pragma once
+#include <vector>
+#include <complex>
+#include <cmath>
+#include <atomic>
+#include <mutex>
+#include <array>
+#include <string>
+#include <cstdint>
+
+class RDSDecoder {
+public:
+    struct RDSData {
+        std::string ps_name;           // Program Service (8 chars)
+        std::string radiotext;         // Radio Text (64 chars)
+        uint8_t pty = 0;               // Program Type (0-31)
+        bool ta = false;               // Traffic Announcement
+        bool tp = false;               // Traffic Program
+        bool stereo = false;           // Stereo indicator
+        bool artificial_head = false;  // Artificial Head
+        bool compressed = false;       // Compressed
+        bool dynamic_pty = false;      // Dynamic PTY
+        uint16_t pi_code = 0;          // Program Identification
+        bool valid = false;
+        bool rds_lock = false;
+    };
+
+    RDSDecoder(double sample_rate = 2048000.0);
+    ~RDSDecoder() = default;
+
+    // Process raw IQ samples (before de-emphasis) for RDS
+    void process(const float* iq_samples, int num_samples, double center_freq_hz, uint32_t vfo_freq_hz);
+
+    // Get current RDS data (thread-safe)
+    RDSData get_data() const;
+
+    // Reset decoder (call when VFO frequency changes significantly)
+    void reset();
+
+    // Check if RDS is currently locked
+    bool is_locked() const { return lock_counter > 10; }
+
+private:
+    // RDS constants
+    static constexpr double RDS_SUBCARRIER_HZ = 57000.0;
+    static constexpr double RDS_BAUD_RATE = 1187.5;
+    static constexpr double RDS_SUBCARRIER_BW = 2400.0;  // ±2.4 kHz around 57 kHz
+
+    // 26-bit RDS block structure: 16-bit data + 10-bit CRC/checkword
+    // Offset words: A=0x0000, B=0x0000, C=0x03FC, D=0x0000, C'=0x03FC, E=0x0000
+    static constexpr uint16_t OFFSET_A = 0x0000;
+    static constexpr uint16_t OFFSET_B = 0x0000;
+    static constexpr uint16_t OFFSET_C = 0x03FC;
+    static constexpr uint16_t OFFSET_C_PRIME = 0x03FC;
+    static constexpr uint16_t OFFSET_D = 0x0000;
+    static constexpr uint16_t OFFSET_E = 0x0000;
+
+    // PTY names (32 entries, 0-31)
+    public:
+    static constexpr const char* PTY_NAMES[32] = {
+        "No program", "News", "Current Affairs", "Information",
+        "Sport", "Education", "Drama", "Culture",
+        "Science", "Varied", "Pop Music", "Rock Music",
+        "Easy Listening", "Light Classical", "Serious Classical", "Other Music",
+        "Weather", "Finance", "Children's", "Social Affairs",
+        "Religion", "Phone In", "Travel", "Leisure",
+        "Jazz Music", "Country Music", "National Music", "Oldies Music",
+        "Folk Music", "Documentary", "Alarm Test", "Alarm"
+    };
+
+    double fs_in;
+    double sample_rate;
+    double phase = 0.0;
+    double phase_step = 0.0;
+
+    // Bandpass filter for 57 kHz subcarrier (2nd order IIR)
+    struct Biquad {
+        double b0=0, b1=0, b2=0, a1=0, a2=0;
+        double x1=0, x2=0, y1=0, y2=0;
+        void reset() { x1=x2=y1=y2=0; }
+        double process(double in) {
+            double out = b0*in + b1*x1 + b2*x2 - a1*y1 - a2*y2;
+            x2 = x1; x1 = in;
+            y2 = y1; y1 = out;
+            return out;
+        }
+    } bp_filter;
+
+    // PLL for 57 kHz subcarrier recovery
+    double pll_phase = 0.0;
+    double pll_freq = RDS_SUBCARRIER_HZ;
+    double pll_alpha = 0.01;
+    double pll_beta = 0.001;
+
+    // Clock recovery for 1187.5 bps (Gardner TED)
+    double timing_phase = 0.0;
+    double timing_step = 0.0;
+    double timing_alpha = 0.01;
+    double last_sample = 0.0;
+    double mid_sample = 0.0;
+
+    // BPSK demodulator
+    double bpsk_phase = 0.0;
+    double bpsk_freq = RDS_BAUD_RATE * 2.0;  // 2x for Costas loop
+    double costas_alpha = 0.01;
+    double costas_beta = 0.001;
+
+    // Bit stream
+    std::vector<uint8_t> bit_buffer;
+    std::mutex data_mutex;
+
+    // Block sync
+    int sync_state = 0;  // 0=searching, 1=found A, 2=found B, 3=collecting
+    uint16_t last_offset = 0;
+    std::array<uint16_t, 4> block_data = {0, 0, 0, 0};
+    int block_index = 0;
+    int blocks_collected = 0;
+
+    // Decoded data
+    mutable std::mutex rds_mutex;
+    RDSData rds_data;
+
+    // Lock detection
+    int lock_counter = 0;
+    int error_counter = 0;
+
+    // Filter design
+    void design_bandpass(double fc, double bw, double fs);
+
+    // Processing stages
+    double bandpass_and_downconvert(double i, double q);
+    double pll_process(double signal);
+    double clock_recovery(double signal);
+    int bpsk_demod(double signal);
+    void process_bit(int bit);
+    void check_sync(uint16_t word);
+    void decode_group(const std::array<uint16_t, 4>& blocks);
+    void decode_group_0a_0b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
+    void decode_group_2a_2b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
+    uint16_t compute_syndrome(uint32_t block) const;
+    bool check_crc(uint32_t block) const;
+    int identify_offset(uint16_t syndrome) const;
+    void update_rds_lock(bool crc_ok);
+};

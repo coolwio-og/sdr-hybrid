@@ -4,6 +4,16 @@ project(sdr_hybrid VERSION 1.2.0 LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# ccache for faster incremental rebuilds
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM)
+    set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE_PROGRAM})
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM})
+    message(STATUS "ccache enabled")
+else()
+    message(STATUS "ccache not found, skipping")
+endif()
+
 set(SATDUMP_DIR "$ENV{HOME}/Downloads/SatDump-master" CACHE PATH "Path to SatDump source/build if not installed system-wide")
 set(SATDUMP_BUILD_DIR "${SATDUMP_DIR}/build" CACHE PATH "Path to SatDump build directory")
 
@@ -17,7 +27,7 @@ endif()
 find_package(OpenGL REQUIRED)
 file(GLOB IMGUI_SOURCES "${CMAKE_SOURCE_DIR}/thirdparty/imgui/*.cpp" "${CMAKE_SOURCE_DIR}/thirdparty/gl3w/*.c")
 
-add_executable(sdr_hybrid src/main.cpp src/sdr_device.cpp src/ui_widgets.cpp ${IMGUI_SOURCES})
+add_executable(sdr_hybrid src/main.cpp src/sdr_device.cpp src/ui_widgets.cpp src/rds_decoder.cpp src/bandplan.cpp ${IMGUI_SOURCES})
 target_compile_definitions(sdr_hybrid PRIVATE SOURCE_PATH_SIZE=0 _USE_MATH_DEFINES)
 target_include_directories(sdr_hybrid PRIVATE src thirdparty thirdparty/imgui ${SATDUMP_INCLUDE_DIR} ${SATDUMP_BUILD_DIR}/src-core ${SATDUMP_INCLUDE_DIR}/libs)
 
@@ -60,6 +70,7 @@ if(EXISTS "${SATDUMP_BUILD_DIR}")
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "${SATDUMP_DIR}/resources" "${CMAKE_BINARY_DIR}/resources")
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "${SATDUMP_DIR}/satdump_cfg.json" "${CMAKE_BINARY_DIR}/satdump_cfg.json")
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "${SATDUMP_BUILD_DIR}/plugins" "${CMAKE_BINARY_DIR}/plugins")
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "${CMAKE_SOURCE_DIR}/bandplans" "${CMAKE_BINARY_DIR}/bandplans")
 elseif(EXISTS "/usr/share/satdump")
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "/usr/share/satdump/resources" "${CMAKE_BINARY_DIR}/resources")
     execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink "/usr/share/satdump/satdump_cfg.json" "${CMAKE_BINARY_DIR}/satdump_cfg.json")
