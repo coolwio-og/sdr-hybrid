@@ -27,7 +27,7 @@ endif()
 find_package(OpenGL REQUIRED)
 file(GLOB IMGUI_SOURCES "${CMAKE_SOURCE_DIR}/thirdparty/imgui/*.cpp" "${CMAKE_SOURCE_DIR}/thirdparty/gl3w/*.c")
 
-add_executable(sdr_hybrid src/main.cpp src/sdr_device.cpp src/ui_widgets.cpp src/rds_decoder.cpp src/bandplan.cpp ${IMGUI_SOURCES})
+add_executable(sdr_hybrid src/main.cpp src/sdr_device.cpp src/ui_widgets.cpp src/rds_decoder.cpp src/bandplan.cpp src/ctl_server.cpp ${IMGUI_SOURCES})
 target_compile_definitions(sdr_hybrid PRIVATE SOURCE_PATH_SIZE=0 _USE_MATH_DEFINES)
 target_include_directories(sdr_hybrid PRIVATE src thirdparty thirdparty/imgui ${SATDUMP_INCLUDE_DIR} ${SATDUMP_BUILD_DIR}/src-core ${SATDUMP_INCLUDE_DIR}/libs)
 

@@ -1,14 +1,16 @@
 #include <filesystem>
 #include <thread>
 #include <algorithm>
-#include "gl3w/gl3w.h"
+#include <sstream>
+#include <gl3w/gl3w.h>
 #include <GLFW/glfw3.h>
-#include "imgui.h"
-#include "imgui_impl_glfw.h"
-#include "imgui_impl_opengl3.h"
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl3.h>
 #include "app_state.hpp"
 #include "sdr_device.hpp"
 #include "ui_widgets.hpp"
+#include "ctl_server.hpp"
 
 int main() {
     if (!glfwInit()) return 1;
@@ -90,6 +92,100 @@ int main() {
         state.last_vfo_freq = vfo;
         state.rds_decoder->process(discriminator_out, num_samples);
     };
+
+    // Control server on 127.0.0.1:7356
+    CtlServer ctl_server(7356);
+    
+    // Telemetry provider for control server
+    ctl_server.set_telemetry_provider([&state]() -> CtlServer::Telemetry {
+        CtlServer::Telemetry t;
+        t.center_freq = state.center_freq.load();
+        t.vfo_freq = state.vfo_freq.load();
+        
+        int mode_val = state.demod.mode.load();
+        t.mode = (mode_val == 0) ? "WFM" : (mode_val == 1) ? "NFM" : 
+                 (mode_val == 2) ? "AM" : (mode_val == 3) ? "USB" : "LSB";
+        
+        t.bandwidth = static_cast<uint32_t>(state.vfo_bw);
+        t.signal_dbfs = state.demod.signal_db.load();
+        
+        if (state.rds_decoder) {
+            auto rds = state.rds_decoder->get_data();
+            t.rds_rate = 256.0;
+            t.rds_57khz_rms = rds.carrier_level;
+            t.rds_carrier_locked = rds.carrier_locked;
+            t.rds_sync_locked = rds.rds_lock;
+            t.rds_valid_blocks = rds.blocks_decoded;
+            t.rds_crc_errors = rds.crc_errors;
+            t.rds_ps = rds.ps_name;
+            t.rds_rt = rds.radiotext;
+            t.rds_pty = (rds.pty < 32) ? RDSDecoder::PTY_NAMES[rds.pty] : "Unknown";
+        }
+        return t;
+    });
+    
+    // Command handler for control commands
+    ctl_server.set_command_handler([&state](const std::string& cmd) -> std::string {
+        std::istringstream iss(cmd);
+        std::string cmd_name;
+        iss >> cmd_name;
+        
+        // Convert to uppercase
+        std::string upper_cmd = cmd_name;
+        std::transform(upper_cmd.begin(), upper_cmd.end(), upper_cmd.begin(), ::toupper);
+        
+        if (upper_cmd == "SET_VFO") {
+            uint64_t hz;
+            if (iss >> hz) {
+                state.vfo_freq.store(hz);
+                if (std::abs(static_cast<int64_t>(hz) - static_cast<int64_t>(state.center_freq.load())) > 
+                    static_cast<int64_t>(state.sample_rate.load() / 2) - 50000) {
+                    state.center_freq.store(hz);
+                }
+                return "OK\n";
+            }
+            return "ERROR: Invalid frequency\n";
+        }
+        else if (upper_cmd == "SET_CENTER") {
+            uint64_t hz;
+            if (iss >> hz) {
+                state.center_freq.store(hz);
+                return "OK\n";
+            }
+            return "ERROR: Invalid frequency\n";
+        }
+        else if (upper_cmd == "SET_MODE") {
+            std::string mode_str;
+            iss >> mode_str;
+            std::transform(mode_str.begin(), mode_str.end(), mode_str.begin(), ::toupper);
+            int mode = -1;
+            if (mode_str == "WFM") mode = 0;
+            else if (mode_str == "NFM") mode = 1;
+            else if (mode_str == "AM") mode = 2;
+            else if (mode_str == "USB") mode = 3;
+            else if (mode_str == "LSB") mode = 4;
+            
+            if (mode >= 0) {
+                state.demod.mode.store(mode);
+                state.vfo_bw = (mode == 0) ? 180000.0f : (mode == 1 ? 12500.0f : (mode == 2 ? 10000.0f : 2800.0f));
+                return "OK\n";
+            }
+            return "ERROR: Invalid mode\n";
+        }
+        else if (upper_cmd == "SET_BW") {
+            uint32_t hz;
+            if (iss >> hz) {
+                state.vfo_bw = std::clamp(static_cast<float>(hz), 2500.0f, 250000.0f);
+                return "OK\n";
+            }
+            return "ERROR: Invalid bandwidth\n";
+        }
+        return "ERROR: Unknown command\n";
+    });
+    
+    // Start control server
+    ctl_server.start();
+
     int tex_w = 1024;
     std::vector<uint32_t> wf_pixels(tex_w * WF_HEIGHT, 0xFF280000);
     GLuint wf_tex = 0;
@@ -169,6 +265,7 @@ int main() {
     state.recorder.stop();
     state.audio_recorder.stop();
     state.satdump_bridge.shutdown();
+    ctl_server.stop();
     glDeleteTextures(1, &wf_tex);
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplGlfw_Shutdown();

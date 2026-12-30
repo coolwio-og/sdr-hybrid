@@ -271,6 +271,7 @@ void RenderSidebar(AppState& state) {
             }
             // Diagnostic status line
             ImGui::Separator();
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored(rds.carrier_locked ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.5f, 0.3f, 1.0f),
                 "Rate: %.0f kHz | In: %.4f | 57kHz: %.4f | Sync: %s | Blocks: %d | CRCerr: %d",
                 256.0,  // fs_mid = 2048000/8 = 256 kHz
@@ -279,6 +280,7 @@ void RenderSidebar(AppState& state) {
                 rds.rds_lock ? "LOCKED" : (rds.carrier_locked ? "SYNCING" : "SEARCH"),
                 rds.blocks_decoded,
                 rds.crc_errors);
+            ImGui::PopTextWrapPos();
             ImGui::EndChild();
         }
 
