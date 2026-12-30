@@ -2,6 +2,7 @@
 #include <thread>
 #include <algorithm>
 #include <sstream>
+#include <random>
 #include <gl3w/gl3w.h>
 #include <GLFW/glfw3.h>
 #include <imgui.h>
@@ -11,8 +12,186 @@
 #include "sdr_device.hpp"
 #include "ui_widgets.hpp"
 #include "ctl_server.hpp"
+#include "rds_decoder.hpp"
 
-int main() {
+// RDS CRC computation (same as in rds_decoder)
+static uint16_t compute_rds_crc(uint32_t data16) {
+    // RDS uses shortened (26,16) cyclic code
+    // Generator polynomial: g(x) = x^10 + x^8 + x^7 + x^5 + x^4 + x^3 + 1 = 0x5B9
+    uint32_t remainder = data16 << 10;
+    const uint32_t gen = 0x5B9;
+    for (int i = 25; i >= 10; --i) {
+        if (remainder & (1u << i)) {
+            remainder ^= (gen << (i - 10));
+        }
+    }
+    return static_cast<uint16_t>(remainder & 0x3FF);
+}
+
+// Offset words per EN 50067
+static constexpr uint16_t OFFSET_A = 0x0FC;
+static constexpr uint16_t OFFSET_B = 0x198;
+static constexpr uint16_t OFFSET_C = 0x168;
+static constexpr uint16_t OFFSET_D = 0x1B4;
+static constexpr uint16_t OFFSET_E = 0x000;
+
+// Build 26-bit RDS block: 16 data bits + 10 check bits (CRC ^ offset)
+static uint32_t make_block(uint16_t data, uint16_t offset) {
+    uint16_t crc = compute_rds_crc(data);
+    uint16_t check = crc ^ offset;
+    return (static_cast<uint32_t>(data) << 10) | check;
+}
+
+// Generate test RDS signal: FM multiplex baseband at 256 kHz with 57 kHz biphase RDS
+// Returns number of samples generated
+static int generate_test_rds_signal(float* out, int max_samples, double fs = 256000.0) {
+    const double f_subcarrier = 57000.0;  // 57 kHz RDS subcarrier
+    const double baud_rate = 1187.5;       // RDS baud rate
+    const double half_baud = 2375.0;       // Manchester half-bit rate
+    
+    // Build proper RDS blocks with correct CRC+offset
+    // PI code for ZM Wellington: 0x5A4D ("ZM")
+    // Group 0A: PS "ZM      " = 'Z'(0x5A), 'M'(0x4D), ' '(0x20), ' '(0x20), ' '(0x20), ' '(0x20), ' '(0x20), ' '(0x20)
+    // Address 0: 'Z','M'; Address 1: ' ',' '; Address 2: ' ',' '; Address 3: ' ',' '
+    
+    // Block 1: PI code = 0x5A4D, Offset A
+    // Block 2: Group 0A (0x0A00), ver=0, addr=0, TP=0, PTY=0x11 (Pop Music), Offset B
+    // Block 3: Address 0: 'Z'=0x5A, 'M'=0x4D, Offset C
+    // Block 4: Address 0: ' '=0x20, ' '=0x20, Offset D
+    
+    uint32_t test_blocks[13];
+    test_blocks[0] = make_block(0x5A4D, OFFSET_A);                              // Block 1: PI
+    test_blocks[1] = make_block(0x0A00, OFFSET_B);                              // Block 2: Group 0A, addr=0
+    test_blocks[2] = make_block(0x5A4D, OFFSET_C);                              // Block 3: PS addr 0
+    test_blocks[3] = make_block(0x2020, OFFSET_D);                              // Block 4: PS addr 0
+    test_blocks[4] = make_block(0x0A01, OFFSET_B);                              // Block 2: Group 0A, addr=1
+    test_blocks[5] = make_block(0x2020, OFFSET_C);                              // Block 3: PS addr 1
+    test_blocks[6] = make_block(0x2020, OFFSET_D);                              // Block 4: PS addr 1
+    test_blocks[7] = make_block(0x0A02, OFFSET_B);                              // Block 2: Group 0A, addr=2
+    test_blocks[8] = make_block(0x2020, OFFSET_C);                              // Block 3: PS addr 2
+    test_blocks[9] = make_block(0x2020, OFFSET_D);                              // Block 4: PS addr 2
+    test_blocks[10] = make_block(0x0A03, OFFSET_B);                             // Block 2: Group 0A, addr=3
+    test_blocks[11] = make_block(0x2020, OFFSET_C);                             // Block 3: PS addr 3
+    test_blocks[12] = make_block(0x2020, OFFSET_D);                             // Block 4: PS addr 3
+    
+    const int num_blocks = 13;
+    
+    // Manchester encode each block (26 bits -> 52 half-bits)
+    // Biphase mark (differential Manchester): 0 = transition at start, 1 = no transition
+    std::vector<int> half_bits;
+    half_bits.reserve(num_blocks * 26 * 2);
+    
+    int prev_half_bit = 0;
+    for (int b = 0; b < num_blocks; ++b) {
+        uint32_t block = test_blocks[b];
+        // Send 26 bits MSB first
+        for (int i = 25; i >= 0; --i) {
+            int bit = (block >> i) & 1;
+            // Biphase mark: 0 = transition at start of bit, 1 = no transition
+            int hb0 = prev_half_bit ^ (bit == 0 ? 1 : 0);
+            int hb1 = hb0 ^ 1;  // Always transition in middle
+            half_bits.push_back(hb0);
+            half_bits.push_back(hb1);
+            prev_half_bit = hb1;
+        }
+    }
+    
+    // Generate baseband signal at fs
+    double samples_per_halfbit = fs / half_baud;
+    double carrier_phase = 0.0;
+    double carrier_inc = 2.0 * M_PI * f_subcarrier / fs;
+    
+    int half_bit_idx = 0;
+    double next_halfbit_sample = samples_per_halfbit;
+    
+    int generated = 0;
+    std::normal_distribution<float> noise_dist(0.0f, 0.01f);
+    std::mt19937 rng(42);
+    
+    for (int i = 0; i < max_samples && half_bit_idx < (int)half_bits.size(); ++i) {
+        if (i >= next_halfbit_sample) {
+            half_bit_idx++;
+            next_halfbit_sample += samples_per_halfbit;
+        }
+        
+        if (half_bit_idx < (int)half_bits.size()) {
+            // BPSK modulation: half-bit=0 -> 0 phase, half-bit=1 -> pi phase
+            double phase = half_bits[half_bit_idx] ? M_PI : 0.0;
+            out[i] = std::cos(carrier_phase + phase) + noise_dist(rng);
+        } else {
+            out[i] = noise_dist(rng);
+        }
+        
+        carrier_phase += carrier_inc;
+        if (carrier_phase > 2.0 * M_PI) carrier_phase -= 2.0 * M_PI;
+        generated++;
+    }
+    
+    return generated;
+}
+
+// Test RDS decoder offline with synthesized signal
+static bool run_offline_rds_test() {
+    printf("[TEST] Generating test RDS signal...\n");
+    const int fs = 256000;
+    const int test_duration_sec = 5;
+    const int num_samples = fs * test_duration_sec;
+    
+    std::vector<float> signal(num_samples);
+    int generated = generate_test_rds_signal(signal.data(), num_samples, fs);
+    printf("[TEST] Generated %d samples\n", generated);
+    
+    // Debug: test the RDS decoder directly with known blocks
+    RDSDecoder decoder(fs);
+    
+    // Manually feed the test blocks to debug
+    uint32_t test_blocks[13];
+    test_blocks[0] = make_block(0x5A4D, OFFSET_A);
+    test_blocks[1] = make_block(0x0A00, OFFSET_B);
+    test_blocks[2] = make_block(0x5A4D, OFFSET_C);
+    test_blocks[3] = make_block(0x2020, OFFSET_D);
+    test_blocks[4] = make_block(0x0A01, OFFSET_B);
+    test_blocks[5] = make_block(0x2020, OFFSET_C);
+    test_blocks[6] = make_block(0x2020, OFFSET_D);
+    test_blocks[7] = make_block(0x0A02, OFFSET_B);
+    test_blocks[8] = make_block(0x2020, OFFSET_C);
+    test_blocks[9] = make_block(0x2020, OFFSET_D);
+    test_blocks[10] = make_block(0x0A03, OFFSET_B);
+    test_blocks[11] = make_block(0x2020, OFFSET_C);
+    test_blocks[12] = make_block(0x2020, OFFSET_D);
+    
+    // Test CRC on first block
+    uint16_t crc0 = compute_rds_crc(0x5A4D);
+    uint16_t check0 = crc0 ^ OFFSET_A;
+    printf("[DEBUG] Block 0: data=0x5A4D, CRC=0x%03X, check=0x%03X, full=0x%06X\n", crc0, check0, test_blocks[0]);
+    
+    // Now process the signal
+    decoder.process(signal.data(), generated);
+    
+    auto data = decoder.get_data();
+    printf("[TEST] RDS Results:\n");
+    printf("  carrier_locked: %s\n", data.carrier_locked ? "YES" : "NO");
+    printf("  sync_locked: %s\n", data.sync_locked ? "YES" : "NO");
+    printf("  carrier_level: %.6f\n", data.carrier_level);
+    printf("  valid_blocks: %d\n", data.valid_blocks);
+    printf("  crc_errors: %d\n", data.crc_errors);
+    printf("  PS: '%s'\n", data.ps_name.c_str());
+    printf("  RT: '%s'\n", data.radiotext.c_str());
+    printf("  PTY: %d (%s)\n", data.pty, (data.pty < 32) ? RDSDecoder::PTY_NAMES[data.pty] : "Unknown");
+    
+    bool success = data.sync_locked && data.valid_blocks > 0 && data.ps_name == "ZM      ";
+    printf("[TEST] %s\n", success ? "PASS" : "FAIL");
+    return success;
+}
+
+int main(int argc, char* argv[]) {
+    // Check for --test-rds flag
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--test-rds") {
+            bool ok = run_offline_rds_test();
+            return ok ? 0 : 1;
+        }
+    }
     if (!glfwInit()) return 1;
     GLFWwindow* window = glfwCreateWindow(1280, 780, "SDR Hybrid", nullptr, nullptr);
     glfwMakeContextCurrent(window);

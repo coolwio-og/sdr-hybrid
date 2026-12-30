@@ -6,18 +6,15 @@
 RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
     design_bandpass(RDS_SUBCARRIER_HZ, RDS_SUBCARRIER_BW, fs_in);
 
-    // Timing recovery step for 2375 half-bits/sec (Manchester half-bit rate) at fs_in
-    // samples per half-bit = fs_in / RDS_HALF_BAUD_RATE
+    // Timing recovery using Gardner TED with interpolation (2 samples/symbol)
     timing_step = RDS_HALF_BAUD_RATE / fs_in;
+    samples_per_halfbit = static_cast<int>(std::round(fs_in / RDS_HALF_BAUD_RATE));
+    timing_phase = 0.0;
 
     // PLL parameters for 57 kHz carrier recovery
     // Squaring loop: need wider bandwidth to acquire, then narrow to track
     pll_alpha = 0.05;   // Increased for faster acquisition
     pll_beta = 0.005;   // Increased for faster acquisition
-
-    // Manchester phase tracking: try both even/odd half-bit starts
-    manchester_phase = 0;
-    manchester_phase_valid = false;
 }
 
 void RDSDecoder::design_bandpass(double fc, double bw, double fs) {
@@ -62,10 +59,13 @@ void RDSDecoder::reset() {
     nco_phase = 0.0;
     nco_freq = RDS_SUBCARRIER_HZ;
     timing_phase = 0.0;
-    last_sample = 0.0;
-    mid_sample = 0.0;
-    half_bit_buffer[0] = half_bit_buffer[1] = 0;
-    half_bit_idx = 0;
+    timing_integral = 0.0;
+    delay_write = 0;
+    for (int i = 0; i < MAX_DELAY; ++i) delay_line[i] = 0.0;
+    half_bit_count = 0;
+    prev_half_bit_align0 = 0;
+    prev_half_bit_align1 = 0;
+    first_half_bit = true;
     bit_buffer.clear();
     sync_state = 0;
     blocks_collected = 0;
@@ -73,10 +73,13 @@ void RDSDecoder::reset() {
     current_block_bits = 0;
     lock_counter = 0;
     error_counter = 0;
-    manchester_phase = 0;
-    manchester_phase_valid = false;
+    phase_align0 = PhaseTracker{};
+    phase_align1 = PhaseTracker{};
+    active_phase = -1;
     bp_filter1.reset();
     bp_filter2.reset();
+    pll_i_lp = 0.0;
+    pll_q_lp = 0.0;
 
     std::lock_guard<std::mutex> rlock(rds_mutex);
     rds_data = RDSData{};
@@ -96,9 +99,6 @@ void RDSDecoder::process(const float* discriminator_out, int num_samples) {
     double bp_rms = 0.0;
     int bp_count = 0;
 
-    static int debug_counter = 0;
-    debug_counter += num_samples;
-
     for (int i = 0; i < num_samples; ++i) {
         double sample = discriminator_out[i];
 
@@ -110,7 +110,7 @@ void RDSDecoder::process(const float* discriminator_out, int num_samples) {
         // 2. PLL for 57 kHz subcarrier recovery (squaring loop)
         double pll_out = pll_process(bp_out);
 
-        // 3. Clock recovery and BPSK demodulation
+        // 3. Clock recovery and BPSK demodulation (Gardner TED with interpolation)
         int bit = clock_recovery(pll_out);
 
         if (bit >= 0) {
@@ -150,8 +150,8 @@ double RDSDecoder::pll_process(double signal) {
 
     // Low-pass filter (simple IIR) to extract phase error
     // Using a simple leaky integrator for the loop filter
-    // Wider bandwidth for acquisition
-    const double lp_alpha = 0.2;
+    // Narrower bandwidth for better noise rejection on weak signals
+    const double lp_alpha = 0.05;
     pll_i_lp = sanitize((1.0 - lp_alpha) * pll_i_lp + lp_alpha * i_baseband);
     pll_q_lp = sanitize((1.0 - lp_alpha) * pll_q_lp + lp_alpha * q_baseband);
 
@@ -177,7 +177,7 @@ double RDSDecoder::pll_process(double signal) {
     {
         std::lock_guard<std::mutex> lock(rds_mutex);
         rds_data.carrier_level = carrier_mag;
-        rds_data.carrier_locked = (carrier_mag > 0.01);  // Adjusted threshold for real-world signals
+        rds_data.carrier_locked = (carrier_mag > 0.0005);  // Lower threshold for weak RDS signals
     }
 
     // Return coherent demodulation: signal * cos(nco_phase)
@@ -185,154 +185,200 @@ double RDSDecoder::pll_process(double signal) {
 }
 
 double RDSDecoder::clock_recovery(double signal) {
-    // Gardner Timing Error Detector for BPSK at 2 samples per half-bit (Manchester)
+    // Gardner Timing Error Detector with interpolation for high oversampling
+    // Standard Gardner at 2 samples/symbol: error = (late - early) * on-time
+    // We interpolate early/on-time/late from delay line at high oversampling
+    // When timing_phase crosses integer (boundary), make decision on previous mid-symbol
     double sample = sanitize(signal);
 
-    double s0 = sanitize(last_sample);
-    double s1 = sample;
-    double s_mid = sanitize(mid_sample);
-
-    // Gardner TED: error = (s1 - s0) * s_mid
-    double error = sanitize((s1 - s0) * s_mid);
+    // Store sample in delay line
+    delay_line[delay_write] = sample;
+    delay_write = (delay_write + 1) % MAX_DELAY;
 
     // Update timing phase
-    timing_phase = sanitize(timing_phase + timing_step + timing_alpha * error);
+    timing_phase = sanitize(timing_phase + timing_step);
 
-    mid_sample = sample;
-    last_sample = sample;
-
-    // Output HALF-BIT when timing phase crosses 1.0 (2375 Hz half-bit rate)
+    // Check for symbol boundary crossing
     if (timing_phase >= 1.0) {
         timing_phase -= 1.0;
+
+        int N = samples_per_halfbit;
+        if (N < 4) N = 4;
+
+        // Interpolate samples at optimal instants for Gardner TED
+        // At boundary crossing (timing_phase just wrapped):
+        // - late sample: current boundary (available now, but near zero)
+        // - on-time sample: mid-symbol of PREVIOUS half-bit (at delay N/2)
+        // - early sample: mid-symbol of half-bit before that (at delay N)
+        int delay_late = delay_write;  // Current sample (just written)
+        int delay_on = (delay_write - N/2 - 1) % MAX_DELAY;
+        if (delay_on < 0) delay_on += MAX_DELAY;
+        int delay_early = (delay_write - N - 1) % MAX_DELAY;
+        if (delay_early < 0) delay_early += MAX_DELAY;
+
+        double late = delay_line[delay_late];
+        double on_time = delay_line[delay_on];
+        double early = delay_line[delay_early];
+
+        // Gardner TED error = (late - early) * on_time
+        double error = sanitize((late - early) * on_time);
+
+        // Loop filter (2nd order PI)
+        timing_integral = sanitize(timing_integral + timing_beta * error);
+        double timing_error = sanitize(timing_alpha * error + timing_integral);
+
+        // Apply timing correction
+        timing_phase = sanitize(timing_phase + timing_error);
+
+        // Make half-bit decision on the ON-TIME sample (mid-symbol of previous half-bit)
+        // This is the correct sample for the half-bit that just ended
+        int hb = on_time > 0.0 ? 0 : 1;
+
         {
             std::lock_guard<std::mutex> lock(rds_mutex);
             rds_data.clock_locked = true;
         }
-        // Return raw half-bit value (0 or 1) at 2375 Hz
-        return sample > 0.0 ? 1 : 0;
+
+        return hb;
     }
 
     return -1;  // No half-bit ready
 }
 
 void RDSDecoder::process_bit(int half_bit) {
-    // Manchester/biphase decoding: pair consecutive half-bits to get bits
-    // Manchester encoding: transition at start of bit = 1, no transition = 0
-    // In differential Manchester: bit = half_bit[0] ^ half_bit[1]
-    
-    // Store half-bits in buffer
-    half_bit_buffer[half_bit_idx] = half_bit;
-    half_bit_idx = 1 - half_bit_idx;  // Toggle 0 <-> 1
-    
-    // When we have a pair, decode the Manchester bit
-    if (half_bit_idx == 0) {
-        // Try both Manchester phases (even/odd half-bit alignment)
-        int bit_even = half_bit_buffer[0] ^ half_bit_buffer[1];
-        int bit_odd = half_bit_buffer[1] ^ half_bit_buffer[0];  // equivalent but for phase tracking
-        
-        // If phase not yet determined, try both and track CRC success rate
-        if (!manchester_phase_valid) {
-            // Process both phases in parallel (using two block accumulators)
-            // For simplicity, alternate or pick based on early CRC results
-            // Here we just use bit_even initially and will flip if CRCs fail
-            int bit = bit_even;
-            
-            // Build 26-bit blocks
-            current_block26 = (current_block26 << 1) | static_cast<uint32_t>(bit);
-            current_block_bits++;
-            
-            if (current_block_bits >= 26) {
-                check_sync(current_block26);
-            }
-        } else {
-            // Use validated phase
-            int bit = (manchester_phase == 0) ? (half_bit_buffer[0] ^ half_bit_buffer[1])
-                                               : (half_bit_buffer[1] ^ half_bit_buffer[0]);
-            
-            current_block26 = (current_block26 << 1) | static_cast<uint32_t>(bit);
-            current_block_bits++;
-            
-            if (current_block_bits >= 26) {
-                check_sync(current_block26);
-            }
+    // Differential Manchester (biphase mark) decoding per EN 50067:
+    // - Bit value determined by transition at BIT BOUNDARY (comparing hb0 with previous hb1)
+    // - Bit = 0: transition at bit boundary (hb0 != previous hb1)
+    // - Bit = 1: no transition at bit boundary (hb0 == previous hb1)
+    // - There is ALWAYS a transition at mid-bit (hb1 = hb0 ^ 1)
+    //
+    // Clock recovery at 2375 Hz has 180-degree phase ambiguity:
+    // - Alignment 0: half-bit indices 0,2,4... are bit boundaries (hb0), 1,3,5... are mid-bits (hb1)
+    // - Alignment 1: half-bit indices 1,3,5... are bit boundaries (hb0), 0,2,4... are mid-bits (hb1)
+    //
+    // For Alignment 0: bit boundaries at half_bit_count = 0, 2, 4, 6...
+    //   bit_n = (hb[2n] == hb[2n-1]) ? 1 : 0, with hb[-1] = 0 (initial state)
+    // For Alignment 1: bit boundaries at half_bit_count = 1, 3, 5, 7...
+    //   bit_n = (hb[2n+1] == hb[2n]) ? 1 : 0
+
+    if (first_half_bit) {
+        // First half-bit: for alignment 0, this IS a bit boundary (compare with initial 0)
+        // For alignment 1, this is a mid-bit, store for next boundary comparison
+        int bit_align0 = (half_bit == 0) ? 1 : 0;  // Compare with initial state 0
+        prev_half_bit_align0 = half_bit;
+        prev_half_bit_align1 = half_bit;  // Store for alignment 1's first boundary
+        first_half_bit = false;
+        half_bit_count = 1;
+        feed_phase_tracker(phase_align0, bit_align0);
+        return;
+    }
+
+    // Alignment 0: boundaries at even half_bit_count (0, 2, 4... but 0 already done, so 2, 4, 6...)
+    // Alignment 1: boundaries at odd half_bit_count (1, 3, 5...)
+    if ((half_bit_count % 2) == 0) {
+        // Even count: alignment 0 boundary (hb0), alignment 1 mid-bit (hb1)
+        int bit = (half_bit == prev_half_bit_align0) ? 1 : 0;
+        prev_half_bit_align0 = half_bit;
+        feed_phase_tracker(phase_align0, bit);
+        // For alignment 1, this is a mid-bit, just store it
+        prev_half_bit_align1 = half_bit;
+    } else {
+        // Odd count: alignment 1 boundary (hb0), alignment 0 mid-bit (hb1)
+        int bit = (half_bit == prev_half_bit_align1) ? 1 : 0;
+        prev_half_bit_align1 = half_bit;
+        feed_phase_tracker(phase_align1, bit);
+        // For alignment 0, this is a mid-bit, just store it
+        prev_half_bit_align0 = half_bit;
+    }
+
+    half_bit_count++;
+
+    // Decide which alignment to use based on valid block count
+    if (active_phase == -1) {
+        if (phase_align0.valid_blocks > phase_align1.valid_blocks + 2) {
+            active_phase = 0;
+        } else if (phase_align1.valid_blocks > phase_align0.valid_blocks + 2) {
+            active_phase = 1;
         }
     }
 }
 
-void RDSDecoder::check_sync(uint32_t block26) {
+void RDSDecoder::feed_phase_tracker(PhaseTracker& pt, int bit) {
+    pt.block26 = (pt.block26 << 1) | static_cast<uint32_t>(bit);
+    pt.block_bits++;
+    
+    if (pt.block_bits >= 26) {
+        check_sync_phase(pt);
+        pt.block26 = 0;
+        pt.block_bits = 0;
+    }
+}
+
+void RDSDecoder::check_sync_phase(PhaseTracker& pt) {
     // The 26-bit block: 16 data bits (bits 25-10) + 10 check bits (bits 9-0)
-    uint16_t syndrome = compute_syndrome(block26);
+    uint16_t syndrome = compute_syndrome(pt.block26);
     int offset_idx = identify_offset(syndrome);
 
     if (offset_idx >= 0) {
         // Valid block found - extract 16-bit data (bits 25-10)
-        uint16_t data = static_cast<uint16_t>(block26 >> 10);
-
-        // Validate Manchester phase: if we get consistent offset sequence, phase is correct
-        if (!manchester_phase_valid && blocks_collected > 0) {
-            // Check if offsets follow expected sequence A->B->C/C'->D/E
-            bool sequence_ok = false;
-            if (blocks_collected == 1 && offset_idx == 1) sequence_ok = true;  // A -> B
-            if (blocks_collected == 2 && (offset_idx == 2 || offset_idx == 4)) sequence_ok = true;  // B -> C/C'
-            if (blocks_collected == 3 && (offset_idx == 3 || offset_idx == 5)) sequence_ok = true;  // C/C' -> D/E
-            
-            if (sequence_ok) {
-                manchester_phase_valid = true;
-                manchester_phase = 0;  // even phase is correct
-            } else if (blocks_collected >= 3) {
-                // Too many failures, try flipping phase on next reset
-                // For now just reset and let it re-acquire
-            }
-        }
+        uint16_t data = static_cast<uint16_t>(pt.block26 >> 10);
+        pt.valid_blocks++;
+        pt.crc_errors = 0;  // Reset error count on valid block
 
         switch (offset_idx) {
             case 0:  // Offset A - Block 1
-                sync_state = 1;
-                blocks_collected = 1;
-                block_data[0] = data;
+                pt.sync_state = 1;
+                pt.blocks_collected = 1;
+                pt.block_data[0] = data;
                 break;
             case 1:  // Offset B - Block 2
-                if (sync_state == 1) {
-                    block_data[1] = data;
-                    blocks_collected = 2;
-                    sync_state = 2;
+                if (pt.sync_state == 1) {
+                    pt.block_data[1] = data;
+                    pt.blocks_collected = 2;
+                    pt.sync_state = 2;
                 } else {
-                    sync_state = 0; blocks_collected = 0;
+                    pt.sync_state = 0; pt.blocks_collected = 0;
                 }
                 break;
             case 2:  // Offset C - Block 3
             case 4:  // Offset C' - Block 3'
-                if (sync_state == 2) {
-                    block_data[2] = data;
-                    blocks_collected = 3;
-                    sync_state = 3;
+                if (pt.sync_state == 2) {
+                    pt.block_data[2] = data;
+                    pt.blocks_collected = 3;
+                    pt.sync_state = 3;
                 } else {
-                    sync_state = 0; blocks_collected = 0;
+                    pt.sync_state = 0; pt.blocks_collected = 0;
                 }
                 break;
             case 3:  // Offset D - Block 4
             case 5:  // Offset E - Block 4'
-                if (sync_state == 3) {
-                    block_data[3] = data;
-                    blocks_collected = 4;
+                if (pt.sync_state == 3) {
+                    pt.block_data[3] = data;
+                    pt.blocks_collected = 4;
 
                     // Decode complete group
-                    decode_group(block_data);
+                    decode_group(pt.block_data);
 
-                    sync_state = 0;
-                    blocks_collected = 0;
+                    pt.sync_state = 0;
+                    pt.blocks_collected = 0;
                 } else {
-                    sync_state = 0; blocks_collected = 0;
+                    pt.sync_state = 0; pt.blocks_collected = 0;
                 }
                 break;
         }
     } else {
-        // No valid offset - might be wrong Manchester phase
-        if (!manchester_phase_valid && blocks_collected > 0) {
-            // Could flip phase here, but for now just continue searching
+        pt.crc_errors++;
+        // Reset sync state on too many consecutive CRC errors
+        if (pt.crc_errors > 10) {
+            pt.sync_state = 0;
+            pt.blocks_collected = 0;
         }
-        // Don't reset on every failure - let the sync state machine handle it
     }
+}
+
+// Keep old check_sync for compatibility (not used now)
+void RDSDecoder::check_sync(uint32_t block26) {
+    (void)block26;
 }
 
 uint16_t RDSDecoder::compute_syndrome(uint32_t block) const {

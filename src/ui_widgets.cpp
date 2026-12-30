@@ -258,8 +258,10 @@ void RenderSidebar(AppState& state) {
             auto rds = state.rds_decoder->get_data();
             ImGui::BeginChild("RDSInfo", ImVec2(0, 110), true);
             if (rds.valid) {
+                ImGui::PushTextWrapPos(0.0f);
                 ImGui::Text("Station: %s", rds.ps_name.empty() ? "---" : rds.ps_name.c_str());
                 ImGui::Text("Radio Text: %s", rds.radiotext.empty() ? "---" : rds.radiotext.c_str());
+                ImGui::PopTextWrapPos();
                 ImGui::SameLine();
                 ImGui::TextColored(rds.rds_lock ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.3f, 0.3f, 1.0f),
                     rds.rds_lock ? " RDS LOCK" : " SEARCHING");

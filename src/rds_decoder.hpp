@@ -116,20 +116,38 @@ private:
     double pll_i_lp = 0.0;
     double pll_q_lp = 0.0;
 
-    // Clock recovery for 2375 half-bits/sec (Manchester, Gardner TED, 2 samples/half-bit)
+    // Clock recovery for 2375 half-bits/sec using Gardner TED with interpolation (2 samples/symbol)
     double timing_phase = 0.0;
-    double timing_step = 0.0;
-    double timing_alpha = 0.02;  // Increased for faster clock acquisition
-    double last_sample = 0.0;
-    double mid_sample = 0.0;
+    double timing_step = 0.0;  // Set in constructor: RDS_HALF_BAUD_RATE / fs_in
+    double timing_alpha = 0.02;
+    double timing_beta = 0.001;
+    double timing_integral = 0.0;
+    // Delay line for interpolation (max samples per half-bit at 256 kHz = ~108)
+    static constexpr int MAX_DELAY = 128;
+    double delay_line[MAX_DELAY] = {0};
+    int delay_write = 0;
+    int samples_per_halfbit = 0;
 
-    // Manchester/biphase half-bit buffer
-    int half_bit_buffer[2] = {0, 0};
-    int half_bit_idx = 0;
+    // Manchester/biphase decoding state - two hypotheses for clock phase alignment
+    // Hypothesis 0: clock aligned to bit boundaries (half-bit indices 0, 2, 4... are hb0)
+    // Hypothesis 1: clock aligned to mid-bits (half-bit indices 1, 3, 5... are hb0)
+    int half_bit_count = 0;              // Total half-bits received
+    int prev_half_bit_align0 = 0;        // Previous half-bit for alignment 0 (boundary at count 0,2,4...)
+    int prev_half_bit_align1 = 0;        // Previous half-bit for alignment 1 (boundary at count 1,3,5...)
+    bool first_half_bit = true;          // First half-bit special handling
 
-    // Manchester phase tracking: 0 = even half-bits, 1 = odd half-bits
-    int manchester_phase = 0;
-    bool manchester_phase_valid = false;
+    // Dual-phase Manchester decoding: track both clock phase alignments
+    struct PhaseTracker {
+        uint32_t block26 = 0;
+        int block_bits = 0;
+        int sync_state = 0;
+        int blocks_collected = 0;
+        std::array<uint16_t, 4> block_data = {0, 0, 0, 0};
+        int valid_blocks = 0;
+        int crc_errors = 0;
+    };
+    PhaseTracker phase_align0, phase_align1;
+    int active_phase = -1;  // -1 = undecided, 0 = align0, 1 = align1
 
     // Bit stream
     std::vector<uint8_t> bit_buffer;
@@ -159,6 +177,8 @@ private:
     double clock_recovery(double signal);
     void process_bit(int raw_bit);
     void check_sync(uint32_t block26);
+    void check_sync_phase(struct PhaseTracker& pt);
+    void feed_phase_tracker(struct PhaseTracker& pt, int bit);
     void decode_group(const std::array<uint16_t, 4>& blocks);
     void decode_group_0a_0b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
     void decode_group_2a_2b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
