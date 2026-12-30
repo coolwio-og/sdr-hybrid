@@ -5,21 +5,16 @@
 RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
     design_bandpass(RDS_SUBCARRIER_HZ, RDS_SUBCARRIER_BW, fs_in);
 
-    // Timing recovery step for 1187.5 symbols/sec at fs_in
-    timing_step = RDS_BAUD_RATE / fs_in * 2.0;  // 2 samples per symbol
+    // Timing recovery step for 1187.5 symbols/sec at fs_in (2 samples per symbol)
+    timing_step = RDS_BAUD_RATE * 2.0 / fs_in;
 
     // PLL parameters for 57 kHz carrier recovery
     pll_alpha = 0.01;
     pll_beta = 0.001;
-
-    // Costas loop parameters for BPSK
-    costas_alpha = 0.01;
-    costas_beta = 0.001;
 }
 
 void RDSDecoder::design_bandpass(double fc, double bw, double fs) {
     // 4th order bandpass via cascaded 2nd order biquads
-    // Each biquad is a 2nd order bandpass
     double wc = 2.0 * M_PI * fc / fs;
     double wbw = 2.0 * M_PI * bw / fs;
 
@@ -48,17 +43,17 @@ RDSDecoder::RDSData RDSDecoder::get_data() const {
 
 void RDSDecoder::reset() {
     std::lock_guard<std::mutex> lock(data_mutex);
-    phase = 0.0;
-    pll_phase = 0.0;
+    nco_phase = 0.0;
+    nco_freq = RDS_SUBCARRIER_HZ;
     timing_phase = 0.0;
     last_sample = 0.0;
     mid_sample = 0.0;
-    bpsk_phase = 0.0;
+    prev_raw_bit = 0.0;
     bit_buffer.clear();
     sync_state = 0;
-    block_index = 0;
     blocks_collected = 0;
-    last_offset = 0;
+    current_block26 = 0;
+    current_block_bits = 0;
     lock_counter = 0;
     error_counter = 0;
     bp_filter1.reset();
@@ -95,23 +90,43 @@ double RDSDecoder::bandpass(double signal) {
 
 double RDSDecoder::pll_process(double signal) {
     // Squaring loop for 57 kHz subcarrier recovery
-    // Multiply by 2 for frequency doubling
-    double squared = signal * signal;
+    // Multiply signal by cos(2*nco_phase) and sin(2*nco_phase) to get I/Q at 2x frequency
+    double double_phase = 2.0 * nco_phase;
+    double cos_2 = std::cos(double_phase);
+    double sin_2 = std::sin(double_phase);
 
-    // Extract phase error from squared signal
-    // For a squared cosine: cos^2(x) = 0.5 + 0.5*cos(2x)
-    // The phase of the 2x component gives us the subcarrier phase
-    double error = std::sin(2.0 * pll_phase) * squared;
+    // Mix down to baseband at 2x frequency
+    double i_baseband = signal * cos_2;
+    double q_baseband = signal * sin_2;
+
+    // Low-pass filter (simple IIR) to extract phase error
+    // Using a simple leaky integrator for the loop filter
+    static double i_lp = 0.0, q_lp = 0.0;
+    const double lp_alpha = 0.1;
+    i_lp = (1.0 - lp_alpha) * i_lp + lp_alpha * i_baseband;
+    q_lp = (1.0 - lp_alpha) * q_lp + lp_alpha * q_baseband;
+
+    // Phase error = atan2(Q, I) / 2 (divide by 2 because we doubled the frequency)
+    double phase_error = std::atan2(q_lp, i_lp) * 0.5;
 
     // Loop filter
-    pll_freq += pll_beta * error;
-    pll_phase += pll_alpha * error + 2.0 * M_PI * pll_freq / fs_in;
+    nco_freq += pll_beta * phase_error;
+    nco_phase += pll_alpha * phase_error + 2.0 * M_PI * nco_freq / fs_in;
 
-    if (pll_phase > M_PI) pll_phase -= 2.0 * M_PI;
-    if (pll_phase < -M_PI) pll_phase += 2.0 * M_PI;
+    // Wrap phase
+    if (nco_phase > M_PI) nco_phase -= 2.0 * M_PI;
+    if (nco_phase < -M_PI) nco_phase += 2.0 * M_PI;
 
-    // Return phase-aligned signal (coherent demodulation)
-    return signal * std::cos(pll_phase);
+    // Update carrier lock status (based on loop filter output magnitude)
+    double carrier_mag = std::sqrt(i_lp * i_lp + q_lp * q_lp);
+    {
+        std::lock_guard<std::mutex> lock(rds_mutex);
+        rds_data.carrier_level = carrier_mag;
+        rds_data.carrier_locked = (carrier_mag > 0.1);
+    }
+
+    // Return coherent demodulation: signal * cos(nco_phase)
+    return signal * std::cos(nco_phase);
 }
 
 double RDSDecoder::clock_recovery(double signal) {
@@ -125,7 +140,7 @@ double RDSDecoder::clock_recovery(double signal) {
     // Gardner TED: error = (s1 - s0) * s_mid
     double error = (s1 - s0) * s_mid;
 
-    // Update timing
+    // Update timing phase
     timing_phase += timing_step + timing_alpha * error;
 
     mid_sample = sample;
@@ -134,66 +149,53 @@ double RDSDecoder::clock_recovery(double signal) {
     // Output bit when timing phase crosses 1.0
     if (timing_phase >= 1.0) {
         timing_phase -= 1.0;
+        {
+            std::lock_guard<std::mutex> lock(rds_mutex);
+            rds_data.clock_locked = true;
+        }
         return sample > 0.0 ? 1 : 0;
     }
 
     return -1;  // No bit ready
 }
 
-int RDSDecoder::bpsk_demod(double signal) {
-    // Simple BPSK demod - integrated into clock_recovery
-    return signal > 0.0 ? 1 : 0;
-}
+void RDSDecoder::process_bit(int raw_bit) {
+    // RDS uses differential encoding (Manchester/biphase): bit = raw_bit ^ prev_raw_bit
+    int bit = raw_bit ^ (prev_raw_bit > 0.5 ? 1 : 0);
+    prev_raw_bit = raw_bit;
 
-void RDSDecoder::process_bit(int bit) {
-    bit_buffer.push_back(static_cast<uint8_t>(bit));
+    // Build 26-bit blocks
+    current_block26 = (current_block26 << 1) | static_cast<uint32_t>(bit);
+    current_block_bits++;
 
-    // Keep buffer manageable
-    if (bit_buffer.size() > 208) {  // 8 blocks * 26 bits
-        bit_buffer.erase(bit_buffer.begin(), bit_buffer.end() - 208);
-    }
-
-    // Try to sync every 26 bits
-    if (bit_buffer.size() >= 26) {
-        // Check all possible alignments
-        for (size_t offset = 0; offset <= bit_buffer.size() - 26; ++offset) {
-            uint32_t word = 0;
-            for (int i = 0; i < 26; ++i) {
-                word = (word << 1) | bit_buffer[offset + i];
-            }
-            check_sync(static_cast<uint16_t>(word & 0xFFFF));
-        }
+    if (current_block_bits >= 26) {
+        // We have a full 26-bit block, check sync
+        check_sync(current_block26);
     }
 }
 
-void RDSDecoder::check_sync(uint16_t word) {
-    // The 26-bit block has 16 data bits + 10 check bits
-    // We need to check the syndrome of the full 26-bit block
-    uint32_t block26 = (static_cast<uint32_t>(word) << 10) | 0x000;  // simplified
+void RDSDecoder::check_sync(uint32_t block26) {
+    // The 26-bit block: 16 data bits (bits 25-10) + 10 check bits (bits 9-0)
     uint16_t syndrome = compute_syndrome(block26);
     int offset_idx = identify_offset(syndrome);
 
     if (offset_idx >= 0) {
-        // Valid block found - extract 16-bit data from top 16 bits of 26-bit word
-        // Actually the 26-bit block is: 16 data bits (bits 25-10) + 10 check bits (bits 9-0)
-        // Our 'word' is 16 bits from the stream, we need to reconstruct properly
-        // For now, assume word[15:0] corresponds to bits 25:10 of the 26-bit block
-        uint16_t data = word;
+        // Valid block found - extract 16-bit data (bits 25-10)
+        uint16_t data = static_cast<uint16_t>(block26 >> 10);
 
         switch (offset_idx) {
             case 0:  // Offset A - Block 1
                 sync_state = 1;
-                block_index = 0;
-                block_data[0] = data;
                 blocks_collected = 1;
-                last_offset = OFFSET_A;
+                block_data[0] = data;
                 break;
             case 1:  // Offset B - Block 2
                 if (sync_state == 1) {
                     block_data[1] = data;
                     blocks_collected = 2;
                     sync_state = 2;
-                    last_offset = OFFSET_B;
+                } else {
+                    sync_state = 0; blocks_collected = 0;
                 }
                 break;
             case 2:  // Offset C - Block 3
@@ -202,7 +204,8 @@ void RDSDecoder::check_sync(uint16_t word) {
                     block_data[2] = data;
                     blocks_collected = 3;
                     sync_state = 3;
-                    last_offset = (offset_idx == 2) ? OFFSET_C : OFFSET_C_PRIME;
+                } else {
+                    sync_state = 0; blocks_collected = 0;
                 }
                 break;
             case 3:  // Offset D - Block 4
@@ -216,6 +219,8 @@ void RDSDecoder::check_sync(uint16_t word) {
 
                     sync_state = 0;
                     blocks_collected = 0;
+                } else {
+                    sync_state = 0; blocks_collected = 0;
                 }
                 break;
         }
@@ -244,7 +249,6 @@ bool RDSDecoder::check_crc(uint32_t block) const {
 }
 
 int RDSDecoder::identify_offset(uint16_t syndrome) const {
-    // Offset words for RDS blocks
     if (syndrome == OFFSET_A) return 0;
     if (syndrome == OFFSET_B) return 1;
     if (syndrome == OFFSET_C) return 2;
@@ -262,10 +266,17 @@ void RDSDecoder::update_rds_lock(bool crc_ok) {
         error_counter = std::min(error_counter + 1, 20);
         lock_counter = std::max(lock_counter - 2, 0);
     }
+
+    {
+        std::lock_guard<std::mutex> lock(rds_mutex);
+        rds_data.rds_lock = lock_counter > 10;
+        rds_data.blocks_decoded = lock_counter;
+        rds_data.crc_errors = error_counter;
+    }
 }
 
 void RDSDecoder::decode_group(const std::array<uint16_t, 4>& blocks) {
-    // Check CRC for all blocks (simplified)
+    // Check CRC for all blocks
     bool all_crc_ok = true;
     for (int i = 0; i < 4; ++i) {
         uint32_t block26 = (static_cast<uint32_t>(blocks[i]) << 10);
@@ -327,8 +338,6 @@ void RDSDecoder::decode_group_0a_0b(uint16_t b1, uint16_t b2, uint16_t b3, uint1
         if (pos + 1 < 8) {
             new_ps[pos] = (c1 >= 32 && c1 < 127) ? c1 : ' ';
             new_ps[pos + 1] = (c2 >= 32 && c2 < 127) ? c2 : ' ';
-            // Blocks 3 and 4 each give 2 chars, but we only use 2 per block in Group 0A
-            // Actually Group 0A gives 2 chars per block pair, so we use b3 and b4 for 4 chars total
         }
         rds_data.ps_name = new_ps;
     }

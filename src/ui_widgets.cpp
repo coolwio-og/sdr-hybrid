@@ -256,7 +256,7 @@ void RenderSidebar(AppState& state) {
             ImGui::Separator();
             ImGui::TextColored(ImVec4(0.3f, 0.85f, 1.0f, 1.0f), "RDS Decoder");
             auto rds = state.rds_decoder->get_data();
-            ImGui::BeginChild("RDSInfo", ImVec2(0, 80), true);
+            ImGui::BeginChild("RDSInfo", ImVec2(0, 110), true);
             if (rds.valid) {
                 ImGui::Text("Station: %s", rds.ps_name.empty() ? "---" : rds.ps_name.c_str());
                 ImGui::Text("Radio Text: %s", rds.radiotext.empty() ? "---" : rds.radiotext.c_str());
@@ -269,6 +269,15 @@ void RenderSidebar(AppState& state) {
             } else {
                 ImGui::TextColored(ImVec4(0.7f, 0.7f, 0.7f, 1.0f), "No RDS data (tune to FM station)");
             }
+            // Diagnostic status line
+            ImGui::Separator();
+            ImVec4 diag_col = rds.carrier_locked ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.5f, 0.3f, 1.0f);
+            ImGui::TextColored(diag_col, "Rate: %.0f kHz | 57kHz: %.2f | Sync: %s | Blocks: %d | CRCerr: %d",
+                256.0,  // fs_mid = 2048000/8 = 256 kHz
+                rds.carrier_level,
+                rds.rds_lock ? "LOCKED" : (rds.carrier_locked ? "SYNCING" : "SEARCH"),
+                rds.blocks_decoded,
+                rds.crc_errors);
             ImGui::EndChild();
         }
 
@@ -642,20 +651,30 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
             float x1 = bp0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
             if (x1 <= x0) continue;
 
+            // Ensure minimum visible width for narrow bands
+            if (x1 - x0 < 12.0f) {
+                float center = (x0 + x1) * 0.5f;
+                x0 = center - 6.0f;
+                x1 = center + 6.0f;
+            }
+
             uint32_t color = entry.color;
-            uint32_t trans_color = (color & 0x00FFFFFF) | 0x60000000;  // ~38% alpha
-            uint32_t label_color = (color & 0x00FFFFFF) | 0xF0000000;  // ~94% alpha
+            uint32_t trans_color = (color & 0x00FFFFFF) | 0xA0000000;  // ~63% alpha - more visible
+            uint32_t label_color = 0xFFFFFFFF;  // Pure white for best contrast
+            uint32_t border_color = (color & 0x00FFFFFF) | 0xFF000000;  // Opaque border
 
             // Draw band bar (full strip height)
             draw->AddRectFilled(ImVec2(x0, bp0.y), ImVec2(x1, bp1.y), trans_color);
-            draw->AddRect(ImVec2(x0, bp0.y), ImVec2(x1, bp1.y), label_color, 0.0f, 0, 1.0f);
+            draw->AddRect(ImVec2(x0, bp0.y), ImVec2(x1, bp1.y), border_color, 0.0f, 0, 1.0f);
 
-            // Draw label centered vertically in strip
+            // Draw label centered horizontally in the visible portion of the bar
             char label[64];
             snprintf(label, sizeof(label), "%s", entry.name.c_str());
             float tw = ImGui::CalcTextSize(label).x;
-            float label_x = std::clamp(x0 + 4.0f, bp0.x + 2.0f, bp1.x - tw - 2.0f);
-            draw->AddText(ImVec2(label_x, bp0.y + 2.0f), label_color, label);
+            float label_x = std::clamp((x0 + x1 - tw) * 0.5f, bp0.x + 2.0f, bp1.x - tw - 2.0f);
+            // Vertical center in 18px strip
+            float label_y = bp0.y + (bp_h - ImGui::GetTextLineHeight()) * 0.5f;
+            draw->AddText(ImVec2(label_x, label_y), label_color, label);
         }
     }
 

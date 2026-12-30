@@ -23,6 +23,13 @@ public:
         uint16_t pi_code = 0;          // Program Identification
         bool valid = false;
         bool rds_lock = false;
+
+        // Diagnostics
+        int blocks_decoded = 0;
+        int crc_errors = 0;
+        double carrier_level = 0.0;
+        bool carrier_locked = false;
+        bool clock_locked = false;
     };
 
     // sample_rate: input sample rate of FM discriminator output (e.g., 256000 for 256 kHz)
@@ -72,8 +79,6 @@ public:
 
 private:
     double fs_in;
-    double phase = 0.0;
-    double phase_step = 0.0;
 
     // Bandpass filter for 57 kHz subcarrier (4th order via cascaded biquads)
     struct Biquad {
@@ -88,9 +93,9 @@ private:
         }
     } bp_filter1, bp_filter2;
 
-    // PLL for 57 kHz subcarrier recovery (squaring loop)
-    double pll_phase = 0.0;
-    double pll_freq = RDS_SUBCARRIER_HZ;
+    // PLL for 57 kHz subcarrier recovery (squaring loop with NCO)
+    double nco_phase = 0.0;
+    double nco_freq = RDS_SUBCARRIER_HZ;
     double pll_alpha = 0.01;
     double pll_beta = 0.001;
 
@@ -101,21 +106,19 @@ private:
     double last_sample = 0.0;
     double mid_sample = 0.0;
 
-    // BPSK demodulator (Costas loop on recovered subcarrier)
-    double bpsk_phase = 0.0;
-    double costas_alpha = 0.01;
-    double costas_beta = 0.001;
+    // BPSK demodulator with differential decoding
+    double prev_raw_bit = 0.0;
 
     // Bit stream
     std::vector<uint8_t> bit_buffer;
     std::mutex data_mutex;
 
-    // Block sync
+    // Block sync - collect 26-bit blocks
     int sync_state = 0;  // 0=searching, 1=found A, 2=found B, 3=collecting
-    uint16_t last_offset = 0;
     std::array<uint16_t, 4> block_data = {0, 0, 0, 0};
-    int block_index = 0;
     int blocks_collected = 0;
+    uint32_t current_block26 = 0;
+    int current_block_bits = 0;
 
     // Decoded data
     mutable std::mutex rds_mutex;
@@ -132,9 +135,8 @@ private:
     double bandpass(double signal);
     double pll_process(double signal);
     double clock_recovery(double signal);
-    int bpsk_demod(double signal);
-    void process_bit(int bit);
-    void check_sync(uint16_t word);
+    void process_bit(int raw_bit);
+    void check_sync(uint32_t block26);
     void decode_group(const std::array<uint16_t, 4>& blocks);
     void decode_group_0a_0b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
     void decode_group_2a_2b(uint16_t b1, uint16_t b2, uint16_t b3, uint16_t b4);
