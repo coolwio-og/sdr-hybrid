@@ -33,7 +33,8 @@ public:
         // Diagnostics
         int blocks_decoded = 0;
         int crc_errors = 0;
-        double carrier_level = 0.0;
+        double carrier_level = 0.0;    // 57 kHz bandpass RMS
+        double input_rms = 0.0;        // Discriminator input RMS
         bool carrier_locked = false;
         bool clock_locked = false;
     };
@@ -95,7 +96,7 @@ private:
             double out = b0*in + b1*x1 + b2*x2 - a1*y1 - a2*y2;
             x2 = x1; x1 = in;
             y2 = y1; y1 = out;
-            return out;
+            return sanitize(out);
         }
     } bp_filter1, bp_filter2;
 

@@ -15,28 +15,28 @@ RDSDecoder::RDSDecoder(double sample_rate) : fs_in(sample_rate) {
 }
 
 void RDSDecoder::design_bandpass(double fc, double bw, double fs) {
-    // 4th order bandpass via cascaded 2nd order biquads
+    // Use wider bandwidth for stable biquad (Q ≈ 10 instead of 23.75)
+    double design_bw = bw * 2.5;  // 6000 Hz instead of 2400 Hz
+    
     double wc = 2.0 * M_PI * fc / fs;
-    double wbw = 2.0 * M_PI * bw / fs;
 
-    double denom = std::cosh(wbw / 2.0) + std::cos(wc);
-    if (std::abs(denom) < 1e-12) denom = 1e-12;
-    double alpha = std::sin(wc) * std::sinh(wbw / 2.0) / denom;
-    alpha = sanitize(alpha);
-
-    double beta_sq = (1.0 - alpha) * (1.0 - alpha) + std::sin(wc) * std::sin(wc);
-    if (beta_sq < 0) beta_sq = 0;
-    double beta = std::sqrt(beta_sq) - std::cos(wc);
-    beta = sanitize(beta);
-
-    double denom2 = 1.0 + alpha;
-    if (std::abs(denom2) < 1e-12) denom2 = 1e-12;
-
-    double b0 = sanitize(alpha / denom2);
+    // Stable 2nd order bandpass: poles at R*exp(±j*wc)
+    double R = 0.92;  // Pole radius < 1 for stability
+    double cos_wc = std::cos(wc);
+    
+    // Stable 2nd order bandpass: poles at R*exp(±j*wc)
+    double a1 = -2.0 * R * cos_wc;
+    double a2 = R * R;
+    double b0 = (1.0 - a2) / 2.0;
     double b1 = 0.0;
-    double b2 = sanitize(-alpha / denom2);
-    double a1 = sanitize(-2.0 * beta / denom2);
-    double a2 = sanitize((1.0 - alpha) / denom2);
+    double b2 = -b0;
+
+    // Sanitize all coefficients
+    b0 = sanitize(b0);
+    b1 = sanitize(b1);
+    b2 = sanitize(b2);
+    a1 = sanitize(a1);
+    a2 = sanitize(a2);
 
     bp_filter1.b0 = b0; bp_filter1.b1 = b1; bp_filter1.b2 = b2;
     bp_filter1.a1 = a1; bp_filter1.a2 = a2;
@@ -77,11 +77,27 @@ void RDSDecoder::reset() {
 void RDSDecoder::process(const float* discriminator_out, int num_samples) {
     if (num_samples <= 0) return;
 
+    // Compute input RMS for diagnostics
+    double in_rms = 0.0;
+    for (int i = 0; i < num_samples; ++i) {
+        double v = discriminator_out[i];
+        in_rms += v * v;
+    }
+    in_rms = std::sqrt(in_rms / std::max(1, num_samples));
+
+    double bp_rms = 0.0;
+    int bp_count = 0;
+
+    static int debug_counter = 0;
+    debug_counter += num_samples;
+
     for (int i = 0; i < num_samples; ++i) {
         double sample = discriminator_out[i];
 
         // 1. Bandpass filter around 57 kHz (cascaded biquads)
         double bp_out = bp_filter2.process(bp_filter1.process(sample));
+        bp_rms += bp_out * bp_out;
+        bp_count++;
 
         // 2. PLL for 57 kHz subcarrier recovery (squaring loop)
         double pll_out = pll_process(bp_out);
@@ -92,6 +108,15 @@ void RDSDecoder::process(const float* discriminator_out, int num_samples) {
         if (bit >= 0) {
             process_bit(bit);
         }
+    }
+
+    // Update diagnostics
+    double bp_rms_final = (bp_count > 0) ? std::sqrt(bp_rms / bp_count) : 0.0;
+    {
+        std::lock_guard<std::mutex> lock(rds_mutex);
+        rds_data.carrier_level = bp_rms_final;
+        rds_data.input_rms = in_rms;
+        rds_data.carrier_locked = (bp_rms_final > 0.001);
     }
 }
 

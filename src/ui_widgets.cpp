@@ -272,8 +272,9 @@ void RenderSidebar(AppState& state) {
             // Diagnostic status line
             ImGui::Separator();
             ImVec4 diag_col = rds.carrier_locked ? ImVec4(0.3f, 1.0f, 0.3f, 1.0f) : ImVec4(1.0f, 0.5f, 0.3f, 1.0f);
-            ImGui::TextColored(diag_col, "Rate: %.0f kHz | 57kHz: %.2f | Sync: %s | Blocks: %d | CRCerr: %d",
+            ImGui::TextColored(diag_col, "Rate: %.0f kHz | In: %.4f | 57kHz: %.4f | Sync: %s | Blocks: %d | CRCerr: %d",
                 256.0,  // fs_mid = 2048000/8 = 256 kHz
+                rds.input_rms,
                 rds.carrier_level,
                 rds.rds_lock ? "LOCKED" : (rds.carrier_locked ? "SYNCING" : "SEARCH"),
                 rds.blocks_decoded,
