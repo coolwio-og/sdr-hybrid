@@ -691,13 +691,19 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
     ImVec2 mouse = ImGui::GetMousePos();
 
     bool in_axis = (mouse.x >= ax0.x && mouse.x <= ax1.x && mouse.y >= ax0.y && mouse.y <= ax1.y);
-    bool in_canvas = !in_axis && (mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= wf1.y);
-    bool near_edge = in_canvas && (std::abs(mouse.x - (vfo_x - half_w)) < 6.0f || std::abs(mouse.x - (vfo_x + half_w)) < 6.0f);
+    bool in_spectrum = (mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= p1.y);
+    bool in_waterfall = (mouse.x >= wf0.x && mouse.x <= wf1.x && mouse.y >= wf0.y && mouse.y <= wf1.y);
+    bool near_edge = (in_spectrum || in_waterfall) && (std::abs(mouse.x - (vfo_x - half_w)) < 6.0f || std::abs(mouse.x - (vfo_x + half_w)) < 6.0f);
 
-    // Check for band plan bar click
+    // Band plan hit-testing: ONLY in the top 28px strip of the spectrum (where labels are drawn)
+    // This avoids intercepting VFO clicks/drags in the main spectrum area
+    const float BANDPLAN_STRIP_H = 28.0f;
+    bool in_bandplan_strip = in_spectrum && (mouse.y <= p0.y + BANDPLAN_STRIP_H);
+
+    // Check for band plan bar click (only on direct click in the top strip, not during drag)
     bool bandplan_clicked = false;
     BandPlanEntry clicked_entry{};
-    if (state.show_bandplan && in_canvas && !near_edge) {
+    if (state.show_bandplan && in_bandplan_strip && !near_edge && drag_mode == 0) {
         auto entries = state.bandplan_mgr.get_entries_in_range(static_cast<uint64_t>(vis_start), static_cast<uint64_t>(vis_start + vis_span));
         for (const auto& entry : entries) {
             double entry_start = std::max(static_cast<double>(entry.start_hz), vis_start);
@@ -713,23 +719,30 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
         }
     }
 
+    // Mouse cursor: resize on axis, VFO edges, or active drag
     if (in_axis || near_edge || drag_mode == 2 || drag_mode == 3) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    // Band plan strip gets pointing hand when hovered
+    else if (in_bandplan_strip && state.show_bandplan) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
     if (ImGui::IsMouseClicked(0)) {
-        if (bandplan_clicked) {
-            // Tune to center of band plan entry and switch to default mode
+        // VFO interactions ALWAYS take priority over band plan
+        if (in_axis) { drag_mode = 3; last_drag_x = mouse.x; }
+        else if (near_edge) { drag_mode = 2; }
+        else if (in_spectrum || in_waterfall) { drag_mode = 1; }
+        // Band plan click only if not in VFO interaction zone and in top strip
+        else if (bandplan_clicked) {
             uint64_t center_freq = (clicked_entry.start_hz + clicked_entry.end_hz) / 2;
             state.center_freq.store(center_freq);
             state.vfo_freq.store(center_freq);
-            // Map mode string to DemodMode enum
             if (clicked_entry.mode == "WFM") state.demod.mode.store(0);
             else if (clicked_entry.mode == "NFM") state.demod.mode.store(1);
             else if (clicked_entry.mode == "AM") state.demod.mode.store(2);
             else if (clicked_entry.mode == "USB") state.demod.mode.store(3);
             else if (clicked_entry.mode == "LSB") state.demod.mode.store(4);
             if (state.rds_decoder) state.rds_decoder->reset();
-        } else if (in_axis) { drag_mode = 3; last_drag_x = mouse.x; }
-        else if (in_canvas) { drag_mode = near_edge ? 2 : 1; }
+        }
     }
+    if (!ImGui::IsMouseDown(0)) drag_mode = 0;
     if (!ImGui::IsMouseDown(0)) drag_mode = 0;
 
     if (drag_mode == 1) {
