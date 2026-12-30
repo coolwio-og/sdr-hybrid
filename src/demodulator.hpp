@@ -67,16 +67,6 @@ public:
 
         DemodMode m = static_cast<DemodMode>(mode.load());
 
-        // Tap raw WFM baseband (after freq shift + decimation, before de-emphasis) for RDS
-        if (rds_tap && !mid_buf.empty() && m == DemodMode::WFM) {
-            static std::vector<float> rds_iq;
-            rds_iq.resize(mid_buf.size() * 2);
-            for (size_t i = 0; i < mid_buf.size(); ++i) {
-                rds_iq[2 * i] = mid_buf[i].real();
-                rds_iq[2 * i + 1] = mid_buf[i].imag();
-            }
-            rds_tap(rds_iq.data(), static_cast<int>(mid_buf.size()), fs_in, static_cast<uint32_t>(vfo_bw.load()));
-        }
         double pwr_sum = 0.0;
         for (const auto& z : mid_buf) pwr_sum += std::norm(z);
         float cur_db = 10.0f * std::log10(static_cast<float>(pwr_sum / std::max<size_t>(1, mid_buf.size())) + 1e-12f);
@@ -94,6 +84,9 @@ public:
 
         float deemph_alpha = (1.0f / static_cast<float>(fs_out)) / (50e-6f + (1.0f / static_cast<float>(fs_out)));
 
+        // RDS tap buffer: FM discriminator output at fs_mid (256 kHz) before de-emphasis/resample
+        static std::vector<float> rds_discriminator_out;
+
         for (const auto& z : mid_buf) {
             float demod = 0.0f;
             if (m == DemodMode::WFM || m == DemodMode::NFM) {
@@ -109,6 +102,11 @@ public:
                 demod = (z.real() + z.imag()) * 3.0f;
             } else if (m == DemodMode::LSB) {
                 demod = (z.real() - z.imag()) * 3.0f;
+            }
+
+            // Tap FM discriminator output for RDS (WFM only, before de-emphasis)
+            if (m == DemodMode::WFM && rds_tap) {
+                rds_discriminator_out.push_back(demod);
             }
 
             audio_accum += demod;
@@ -131,6 +129,12 @@ public:
                 peak_audio = std::max(peak_audio, std::abs(out_s));
                 ring_push(out_s);
             }
+        }
+
+        // Fire RDS tap with discriminator output at fs_mid (256 kHz)
+        if (rds_tap && !rds_discriminator_out.empty() && m == DemodMode::WFM) {
+            rds_tap(rds_discriminator_out.data(), static_cast<int>(rds_discriminator_out.size()), fs_mid, static_cast<uint32_t>(vfo_bw.load()));
+            rds_discriminator_out.clear();
         }
 
         if (!mid_buf.empty()) audio_level.store(0.6f * audio_level.load() + 0.4f * peak_audio);

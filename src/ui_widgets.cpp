@@ -621,7 +621,16 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
     }
     draw->AddRect(p0, p1, IM_COL32(60, 75, 95, 255));
 
-    // Band Plan Overlay on spectrum plot
+    ImGui::Dummy(ImVec2(avail.x, spec_h));
+
+    // Band Plan Strip: thin horizontal bar at bottom of spectrum, above frequency axis
+    // Height: 18px, drawn in the gap between spectrum and axis
+    ImVec2 bp0 = ImGui::GetCursorScreenPos();
+    float bp_h = 18.0f;
+    ImVec2 bp1 = ImVec2(bp0.x + avail.x, bp0.y + bp_h);
+    ImGui::Dummy(ImVec2(avail.x, bp_h));
+
+    // Draw band plan in the bottom strip
     if (state.show_bandplan) {
         auto entries = state.bandplan_mgr.get_entries_in_range(static_cast<uint64_t>(vis_start), static_cast<uint64_t>(vis_start + vis_span));
         for (const auto& entry : entries) {
@@ -629,28 +638,26 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
             double entry_end = std::min(static_cast<double>(entry.end_hz), vis_start + vis_span);
             if (entry_end <= entry_start) continue;
 
-            float x0 = p0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
-            float x1 = p0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
+            float x0 = bp0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
+            float x1 = bp0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
             if (x1 <= x0) continue;
 
             uint32_t color = entry.color;
-            uint32_t trans_color = (color & 0x00FFFFFF) | 0x40000000;  // ~25% alpha
-            uint32_t label_color = (color & 0x00FFFFFF) | 0xE0000000;  // ~88% alpha
+            uint32_t trans_color = (color & 0x00FFFFFF) | 0x60000000;  // ~38% alpha
+            uint32_t label_color = (color & 0x00FFFFFF) | 0xF0000000;  // ~94% alpha
 
-            // Draw band bar
-            draw->AddRectFilled(ImVec2(x0, p0.y), ImVec2(x1, p1.y), trans_color);
-            draw->AddRect(ImVec2(x0, p0.y), ImVec2(x1, p1.y), label_color, 0.0f, 0, 1.0f);
+            // Draw band bar (full strip height)
+            draw->AddRectFilled(ImVec2(x0, bp0.y), ImVec2(x1, bp1.y), trans_color);
+            draw->AddRect(ImVec2(x0, bp0.y), ImVec2(x1, bp1.y), label_color, 0.0f, 0, 1.0f);
 
-            // Draw label
+            // Draw label centered vertically in strip
             char label[64];
             snprintf(label, sizeof(label), "%s", entry.name.c_str());
             float tw = ImGui::CalcTextSize(label).x;
-            float label_x = std::clamp(x0 + 4.0f, p0.x + 2.0f, p1.x - tw - 2.0f);
-            draw->AddText(ImVec2(label_x, p0.y + 4.0f), label_color, label);
+            float label_x = std::clamp(x0 + 4.0f, bp0.x + 2.0f, bp1.x - tw - 2.0f);
+            draw->AddText(ImVec2(label_x, bp0.y + 2.0f), label_color, label);
         }
     }
-
-    ImGui::Dummy(ImVec2(avail.x, spec_h));
 
     ImVec2 ax0 = ImGui::GetCursorScreenPos(), ax1 = ImVec2(ax0.x + avail.x, ax0.y + axis_h);
     draw->AddRectFilled(ax0, ax1, IM_COL32(22, 26, 36, 255));
@@ -680,6 +687,8 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
     draw->PopClipRect();
     ImGui::Dummy(ImVec2(avail.x, axis_h));
 
+    // Band plan strip position (drawn between spectrum and axis)
+    // bp0, bp_h, bp1 already defined above at line ~628
     ImVec2 wf0 = ImGui::GetCursorScreenPos();
     if (wf_h > 10.0f) ImGui::Image((ImTextureID)(intptr_t)wf_tex, ImVec2(avail.x, wf_h), ImVec2(u0, 0.0f), ImVec2(u1, 1.0f));
     ImVec2 wf1 = ImVec2(wf0.x + avail.x, wf0.y + std::max(0.0f, wf_h));
@@ -692,15 +701,11 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
 
     bool in_axis = (mouse.x >= ax0.x && mouse.x <= ax1.x && mouse.y >= ax0.y && mouse.y <= ax1.y);
     bool in_spectrum = (mouse.x >= p0.x && mouse.x <= p1.x && mouse.y >= p0.y && mouse.y <= p1.y);
+    bool in_bandplan_strip = (mouse.x >= bp0.x && mouse.x <= bp1.x && mouse.y >= bp0.y && mouse.y <= bp1.y);
     bool in_waterfall = (mouse.x >= wf0.x && mouse.x <= wf1.x && mouse.y >= wf0.y && mouse.y <= wf1.y);
     bool near_edge = (in_spectrum || in_waterfall) && (std::abs(mouse.x - (vfo_x - half_w)) < 6.0f || std::abs(mouse.x - (vfo_x + half_w)) < 6.0f);
 
-    // Band plan hit-testing: ONLY in the top 28px strip of the spectrum (where labels are drawn)
-    // This avoids intercepting VFO clicks/drags in the main spectrum area
-    const float BANDPLAN_STRIP_H = 28.0f;
-    bool in_bandplan_strip = in_spectrum && (mouse.y <= p0.y + BANDPLAN_STRIP_H);
-
-    // Check for band plan bar click (only on direct click in the top strip, not during drag)
+    // Check for band plan bar click (only in bottom strip, not during drag)
     bool bandplan_clicked = false;
     BandPlanEntry clicked_entry{};
     if (state.show_bandplan && in_bandplan_strip && !near_edge && drag_mode == 0) {
@@ -709,8 +714,8 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
             double entry_start = std::max(static_cast<double>(entry.start_hz), vis_start);
             double entry_end = std::min(static_cast<double>(entry.end_hz), vis_start + vis_span);
             if (entry_end <= entry_start) continue;
-            float x0 = p0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
-            float x1 = p0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
+            float x0 = bp0.x + static_cast<float>((entry_start - vis_start) / vis_span) * avail.x;
+            float x1 = bp0.x + static_cast<float>((entry_end - vis_start) / vis_span) * avail.x;
             if (mouse.x >= x0 && mouse.x <= x1) {
                 bandplan_clicked = true;
                 clicked_entry = entry;
@@ -725,11 +730,16 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
     else if (in_bandplan_strip && state.show_bandplan) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
     if (ImGui::IsMouseClicked(0)) {
-        // VFO interactions ALWAYS take priority over band plan
+        // VFO interactions ALWAYS take priority
+        // 1. Axis bar -> pan center freq
         if (in_axis) { drag_mode = 3; last_drag_x = mouse.x; }
+        // 2. VFO edges -> resize bandwidth
         else if (near_edge) { drag_mode = 2; }
-        else if (in_spectrum || in_waterfall) { drag_mode = 1; }
-        // Band plan click only if not in VFO interaction zone and in top strip
+        // 3. Spectrum area -> move VFO (click anywhere on spectrum)
+        else if (in_spectrum) { drag_mode = 1; }
+        // 4. Waterfall -> move VFO
+        else if (in_waterfall) { drag_mode = 1; }
+        // 5. Band plan strip (only if not in VFO zone)
         else if (bandplan_clicked) {
             uint64_t center_freq = (clicked_entry.start_hz + clicked_entry.end_hz) / 2;
             state.center_freq.store(center_freq);
@@ -742,7 +752,6 @@ void RenderMainView(AppState& state, GLuint wf_tex, const std::vector<float>& lo
             if (state.rds_decoder) state.rds_decoder->reset();
         }
     }
-    if (!ImGui::IsMouseDown(0)) drag_mode = 0;
     if (!ImGui::IsMouseDown(0)) drag_mode = 0;
 
     if (drag_mode == 1) {

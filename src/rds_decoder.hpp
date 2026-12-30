@@ -25,11 +25,13 @@ public:
         bool rds_lock = false;
     };
 
-    RDSDecoder(double sample_rate = 2048000.0);
+    // sample_rate: input sample rate of FM discriminator output (e.g., 256000 for 256 kHz)
+    RDSDecoder(double sample_rate = 256000.0);
     ~RDSDecoder() = default;
 
-    // Process raw IQ samples (before de-emphasis) for RDS
-    void process(const float* iq_samples, int num_samples, double center_freq_hz, uint32_t vfo_freq_hz);
+    // Process FM discriminator output (real-valued, at sample_rate) for RDS
+    // The discriminator output contains the RDS subcarrier at 57 kHz
+    void process(const float* discriminator_out, int num_samples);
 
     // Get current RDS data (thread-safe)
     RDSData get_data() const;
@@ -56,7 +58,7 @@ private:
     static constexpr uint16_t OFFSET_E = 0x0000;
 
     // PTY names (32 entries, 0-31)
-    public:
+public:
     static constexpr const char* PTY_NAMES[32] = {
         "No program", "News", "Current Affairs", "Information",
         "Sport", "Education", "Drama", "Culture",
@@ -68,12 +70,12 @@ private:
         "Folk Music", "Documentary", "Alarm Test", "Alarm"
     };
 
+private:
     double fs_in;
-    double sample_rate;
     double phase = 0.0;
     double phase_step = 0.0;
 
-    // Bandpass filter for 57 kHz subcarrier (2nd order IIR)
+    // Bandpass filter for 57 kHz subcarrier (4th order via cascaded biquads)
     struct Biquad {
         double b0=0, b1=0, b2=0, a1=0, a2=0;
         double x1=0, x2=0, y1=0, y2=0;
@@ -84,24 +86,23 @@ private:
             y2 = y1; y1 = out;
             return out;
         }
-    } bp_filter;
+    } bp_filter1, bp_filter2;
 
-    // PLL for 57 kHz subcarrier recovery
+    // PLL for 57 kHz subcarrier recovery (squaring loop)
     double pll_phase = 0.0;
     double pll_freq = RDS_SUBCARRIER_HZ;
     double pll_alpha = 0.01;
     double pll_beta = 0.001;
 
-    // Clock recovery for 1187.5 bps (Gardner TED)
+    // Clock recovery for 1187.5 bps (Gardner TED, 2 samples/symbol)
     double timing_phase = 0.0;
     double timing_step = 0.0;
     double timing_alpha = 0.01;
     double last_sample = 0.0;
     double mid_sample = 0.0;
 
-    // BPSK demodulator
+    // BPSK demodulator (Costas loop on recovered subcarrier)
     double bpsk_phase = 0.0;
-    double bpsk_freq = RDS_BAUD_RATE * 2.0;  // 2x for Costas loop
     double costas_alpha = 0.01;
     double costas_beta = 0.001;
 
@@ -128,7 +129,7 @@ private:
     void design_bandpass(double fc, double bw, double fs);
 
     // Processing stages
-    double bandpass_and_downconvert(double i, double q);
+    double bandpass(double signal);
     double pll_process(double signal);
     double clock_recovery(double signal);
     int bpsk_demod(double signal);
